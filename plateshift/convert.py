@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import fit, paint
+from . import fit, heights, paint
 from .printers import Target
 from .profiles import ProfileLibrary, settings_only
 
@@ -140,6 +140,9 @@ class Plan:
     presets: dict[int, str]          # toolhead -> preset name
     candidates: list[dict]           # filament presets for the target
     notes: dict[int, str] = field(default_factory=dict)
+    # a toolhead layout keeping every colour, where colours sharing a toolhead never
+    # print at the same height and are swapped at a pause; None if there's none
+    swap_merge: list[int] | None = None
 
     def toolheads(self) -> list[int]:
         return sorted(set(self.merge))
@@ -173,18 +176,25 @@ class Report:
     plate_count: int = 0
     warnings: list[str] = field(default_factory=list)
     extra: list[str] = field(default_factory=list)
+    pauses: list = field(default_factory=list)   # heights.Pause, to swap a spool
 
     def lines(self) -> list[str]:
         out = [f"{self.source.name} -> {self.output.name}",
                f"  Printer: {self.printer}",
                f"  Process: {self.process} (+ {len(self.kept)} settings kept from the project)"]
+        swapped = {p.toolhead for p in self.pauses}
         for s in self.slots:
             extra = f"  [{s.note}]" if s.note else ""
-            if len(s.sources) > 1:
+            if len(s.sources) > 1 and s.slot in swapped:
+                src = "colours " + " + ".join(map(str, s.sources)) + f", swapped at a pause ({s.source})"
+            elif len(s.sources) > 1:
                 src = "colours " + " + ".join(map(str, s.sources)) + f" merged ({s.source})"
             else:
                 src = f"{s.source} ({s.source_type})"
             out.append(f"  {self.slot_word} {s.slot} {s.colour}: {src} -> {s.target}{extra}")
+        for p in self.pauses:
+            where = f" on plate {p.plate + 1}" if self.plate_count > 1 else ""
+            out.append(f"  Pause at {p.z:g} mm{where}: put colour {p.new} in {self.slot_word.lower()} {p.toolhead}")
         if self.repainted:
             out.append(f"  Repainted {self.repainted} triangles for the merged colours")
         if self.moved_objects:
@@ -506,14 +516,48 @@ def analyse(source: Path, target: Target, lib: ProfileLibrary) -> Plan:
             settings = _read_project(zin, source.name)
             filaments = _source_filaments(settings)
             usage = _usage(zin, settings)
-        for f in filaments:
-            if f.index in usage:
-                f.used = True
-                f.usage = usage[f.index]
+            for f in filaments:
+                if f.index in usage:
+                    f.used = True
+                    f.usage = usage[f.index]
+            swap = _swap_merge(zin, settings, filaments, target.toolheads)
         candidates = lib.compatible("filament", target.machine, include_user=True)
-        plan = Plan(filaments, auto_merge(filaments, target.toolheads), {}, candidates)
+        plan = Plan(filaments, auto_merge(filaments, target.toolheads), {}, candidates, swap_merge=swap)
         fill_presets(plan)
         return plan
+
+
+def _spans(models: dict[str, str], model_settings: str | None, plate_of: dict, events: dict,
+           settings: dict) -> dict:
+    return heights.spans(models, MAIN_MODEL, model_settings, plate_of, events,
+                         _as_float(settings.get("layer_height"), 0.2) or 0.2)
+
+
+def _swap_merge(zin: zipfile.ZipFile, settings: dict, filaments: list[SourceFilament],
+                toolheads: int) -> list[int] | None:
+    """a toolhead per filament keeping every used colour by swapping spools at pauses,
+    when there are more colours than toolheads and that's possible"""
+    used = [f for f in filaments if f.used]
+    names = zin.namelist()
+    if len(used) <= toolheads or MAIN_MODEL not in names:
+        return None
+    model_settings = zin.read(MODEL_SETTINGS).decode("utf-8", "replace") if MODEL_SETTINGS in names else None
+    if heights.own_layer_heights(model_settings, names):
+        return None
+    models = {n: zin.read(n).decode("utf-8", "replace") for n in _model_entries(zin)}
+    events = heights.layer_events(zin.read(CUSTOM_GCODE).decode("utf-8", "replace")
+                                  if CUSTOM_GCODE in names else None)
+    plate_of, _ = _plate_of_instances(model_settings)
+    head = heights.swap_merge(_spans(models, model_settings, plate_of, events, settings),
+                              [f.index for f in used], toolheads)
+    if head is None:
+        return None
+    leads = {}
+    for f in used:
+        leads.setdefault(head[f.index], f)
+    # unused colours go with the nearest colour, as when merging
+    return [head.get(f.index) or min(leads, key=lambda t: colour_distance(f.colour, leads[t].colour))
+            for f in filaments]
 
 
 # --- the new project settings ----------------------------------------------
@@ -1160,6 +1204,37 @@ class _Conversion:
             except (ValueError, AttributeError):
                 self.replacements[FILAMENT_SEQUENCE] = None
 
+    def plan_pauses(self, plan: Plan, settings: dict, plate_of: dict) -> list:
+        """where to pause to swap spools, worked out before the colours are renumbered"""
+        if heights.own_layer_heights(self.model_settings, self.entries):
+            self.report.warnings.append("no pauses to swap filament: some objects have their own "
+                                        "layer heights")
+            return []
+        xml = self.current(CUSTOM_GCODE) if CUSTOM_GCODE in self.entries else None
+        events = heights.layer_events(xml)
+        toolhead_of = {f.index: h for f, h in zip(plan.filaments, plan.merge, strict=True)}
+        height = _as_float(settings.get("layer_height"), 0.2) or 0.2
+        first = _as_float(settings.get("initial_layer_print_height"), height) or height
+        taken = {plate: {float(e["top_z"]) for e in plate_events if heights._is_number(e.get("top_z"))}
+                 for plate, plate_events in events.items()}
+        found, problems = heights.pauses(_spans(self.models, self.model_settings, plate_of, events, settings),
+                                         toolhead_of, first, height, taken)
+        self.report.warnings.extend(problems)
+        self.report.pauses = found
+        return found
+
+    def write_pauses(self, found: list, plan: Plan, settings: dict) -> None:
+        names = {f.index: f for f in plan.filaments}
+
+        def message(p) -> str:
+            f = names.get(p.new)
+            what = f"{f.name} {_plain_colour(f.colour)}" if f else f"colour {p.new}"
+            return f"Swap {self.report.slot_word.lower()} {p.toolhead} to {what}"
+
+        xml = self.current(CUSTOM_GCODE) if CUSTOM_GCODE in self.entries else None
+        text = heights.add_pauses(xml, found, str(_first(settings.get("machine_pause_gcode")) or ""), message)
+        self.replacements[CUSTOM_GCODE] = text.encode("utf-8")
+
     def choose_plates(self, keep: list[int], plate_of: dict, plate_count: int, box):
         """keep only the plates in `keep` (0-based, in order), renumbered from 1 and
         moved to where the slicer lays out that many plates. returns the new
@@ -1381,6 +1456,11 @@ class _Conversion:
                     with self.zin.open(entry) as src_fh, \
                             zout.open(_fresh_info(entry, name), "w", force_zip64=True) as dst_fh:
                         shutil.copyfileobj(src_fh, dst_fh, 1024 * 1024)
+                # files the source didn't have, e.g. the first per-layer pause
+                for name, data in self.replacements.items():
+                    if data is not None and name not in self.entries and name not in written:
+                        written.add(name)
+                        zout.writestr(name, data, zipfile.ZIP_DEFLATED)
             partial.replace(self.output)
         finally:
             if partial.exists():
@@ -1439,7 +1519,8 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
             overrides: dict[int, str] | None = None, merge: list[int] | None = None,
             plan: Plan | None = None, colours: dict[int, str] | None = None,
             process: str | None = None, keep_design: bool = False,
-            plates: list[int] | None = None, prices: dict[str, float] | None = None) -> Report:
+            plates: list[int] | None = None, prices: dict[str, float] | None = None,
+            pause_swaps: bool = False) -> Report:
     """write `output`, the project in `source` set up for `target`.
     merge: toolhead per source colour (default: the plan's). overrides: toolhead
     -> preset name. colours: toolhead -> #RRGGBB to show instead of the designer's.
@@ -1448,6 +1529,8 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
     and so on still go over it. plates: the plate numbers (from 1) to keep; the
     rest are left out and the kept ones renumbered. default: all of them.
     prices: filament preset -> price per kg, put over the presets' own prices.
+    pause_swaps: colours sharing a toolhead that never print at the same height get
+    a pause between them to swap the spool, instead of printing in one filament.
     Every problem with the file comes back as a ConversionError."""
     source, output = Path(source), Path(output)
     if source.resolve() == output.resolve():
@@ -1479,7 +1562,10 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         if keep is not None:
             plate_of, plate_count = job.choose_plates(keep, plate_of, plate_count, old_box)
             _pick_plates(settings, keep)
+        found = job.plan_pauses(plan, settings, plate_of) if pause_swaps else []
         job.recolour(plan)
+        if found:
+            job.write_pauses(found, plan, settings)
         job.relocate(settings, old_box, new_box, plate_of, plate_count)
         _fit_prime_towers(settings, new_box, plate_count, max(plan.merge))
         job.clear_prime_towers(settings, new_box, plate_of, plate_count, max(plan.merge))
