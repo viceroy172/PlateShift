@@ -14,6 +14,7 @@ from . import paint
 from .fit import _ATTR, _ITEM, _compose, _matrix
 
 EPS = 1e-4
+_PLAIN = frozenset({0})
 _OBJECT = re.compile(r'<object\b[^>]*?\bid="(\d+)"[^>]*>(.*?)</object>', re.S)
 _VERTEX = re.compile(r'<vertex\s+x="([^"]+)"\s+y="([^"]+)"\s+z="([^"]+)"')
 _TRIANGLE = re.compile(r'<triangle\s+v1="(\d+)"\s+v2="(\d+)"\s+v3="(\d+)"([^>]*)/?>')
@@ -75,8 +76,8 @@ def _meshes(model_files: dict[str, str]) -> tuple[dict, dict]:
                 tris = []
                 for a, b, c, rest in _TRIANGLE.findall(body):
                     p = _PAINT.search(rest)
-                    states = paint.states(paint.decode(p.group(1))) if p and p.group(1) else {0}
-                    tris.append((int(a), int(b), int(c), frozenset(states)))
+                    states = paint.states_of(p.group(1)) if p and p.group(1) else _PLAIN
+                    tris.append((int(a), int(b), int(c), states))
                 meshes[(path, oid)] = (verts, tris)
             comps = []
             for c in _COMPONENT.finditer(body):
@@ -116,12 +117,14 @@ def own_layer_heights(model_settings: str | None, entries) -> bool:
 
 def spans(model_files: dict[str, str], main_path: str, model_settings: str | None,
           plate_of: dict, events: dict[int, list[dict]] | None = None,
-          layer_height: float = 0.2) -> dict[int, dict[int, Span]]:
+          layer_height: float = 0.2, first_layer: float | None = None) -> dict[int, dict[int, Span]]:
     """plate -> filament -> the heights above the bed it's printed between.
     objects are dropped onto the bed, as the slicers do. a triangle painted in
     several colours counts its whole height for each, which errs on the safe side.
     events: per-layer events; a filament switched to at a height prints the
-    unpainted parts from there until the next switch"""
+    unpainted parts from the first layer at or above it until the next switch, as
+    the slicer does it. layer_height, first_layer: the layers the slicer will make"""
+    first_layer = first_layer or layer_height
     meshes, parts = _meshes(model_files)
     obj_filament, part_filament, skip = _extruders(model_settings)
     found: dict[int, dict[int, Span]] = {}
@@ -181,14 +184,21 @@ def spans(model_files: dict[str, str], main_path: str, model_settings: str | Non
             continue
         plate_spans = found[plate]
         top = tops.get(plate, 0.0)
+        grid = layers(first_layer, layer_height, max(top, changes[-1][0]))
+
+        def bottom(z: float) -> float:
+            # the bottom of the first layer whose top is at or above z
+            n = next((n for n, t in enumerate(grid) if t >= z - EPS), len(grid) - 1)
+            return grid[n] - (layer_height if n else first_layer)
+
         # the unpainted surfaces print in the first filament until the first switch
-        first = changes[0][0] - layer_height
+        first = bottom(changes[0][0])
         for f in plain.get(plate, ()):
             if f in plate_spans and plate_spans[f].low < first:
                 plate_spans[f].high = min(plate_spans[f].high, first)
         for n, (z, f) in enumerate(changes):
-            low = z - layer_height
-            high = changes[n + 1][0] - layer_height if n + 1 < len(changes) else top
+            low = bottom(z)
+            high = bottom(changes[n + 1][0]) if n + 1 < len(changes) else top
             if high <= low:
                 continue
             if f in plate_spans:
@@ -213,16 +223,18 @@ def clear(a: int, b: int, plate_spans: dict[int, dict[int, Span]]) -> bool:
     return all(s[a].clear_of(s[b]) for s in plate_spans.values() if a in s and b in s)
 
 
-def swap_merge(plate_spans: dict[int, dict[int, Span]], used: list[int], toolheads: int) -> dict[int, int] | None:
+def swap_merge(plate_spans: dict[int, dict[int, Span]], used: list[int], toolheads: int,
+               alike=lambda a, b: True) -> dict[int, int] | None:
     """filament -> toolhead keeping every used filament, with filaments that never
     overlap in height sharing a toolhead; None if that needs more toolheads than
-    there are. lowest first, each onto the first toolhead it fits"""
+    there are. lowest first, each onto the first toolhead it fits. alike(a, b):
+    whether two filaments can share a toolhead's settings (same material)"""
     def start(f):
         return min((s[f].low for s in plate_spans.values() if f in s), default=0.0)
     heads: list[list[int]] = []
     for f in sorted(used, key=lambda f: (start(f), f)):
         for group in heads:
-            if all(clear(f, g, plate_spans) for g in group):
+            if all(clear(f, g, plate_spans) and alike(f, g) for g in group):
                 group.append(f)
                 break
         else:
@@ -242,39 +254,44 @@ def layers(first: float, height: float, top: float) -> list[float]:
 
 
 def pauses(plate_spans: dict[int, dict[int, Span]], toolhead_of: dict[int, int],
-           first: float, height: float, taken: dict[int, set[float]] | None = None) -> tuple[list[Pause], list[str]]:
-    """a pause before each filament that follows another on the same toolhead, as
-    early as the toolhead is free, on a layer with no other event (taken: plate ->
-    heights already used). also the problems: filaments sharing a toolhead that
-    print at the same height simply print in the first one"""
-    found, problems = [], []
+           first: float, height: float) -> list[Pause]:
+    """a pause before each filament that follows others on the same toolhead and
+    never prints at the same height as them, on the first layer the toolhead is
+    free. a pause happens at the start of its layer, before anything prints, so
+    sharing a layer with a colour change is fine. filaments sharing a toolhead at
+    the same height simply print in one filament, as when merging"""
+    found = []
     for plate, spans_here in sorted(plate_spans.items()):
         top = max((s.high for s in spans_here.values()), default=0.0)
         zs = layers(first, height, top)
-        busy = {round(z, 4) for z in (taken or {}).get(plate, set())}
+        # layer n prints what's around its middle
+        middles = [z - (height if n else first) / 2 for n, z in enumerate(zs)]
         by_head: dict[int, list[int]] = {}
         for f in spans_here:
             by_head.setdefault(toolhead_of.get(f, f), []).append(f)
         for head, group in sorted(by_head.items()):
             group.sort(key=lambda f: (spans_here[f].low, f))
-            for old, new in zip(group, group[1:]):
-                if not spans_here[old].clear_of(spans_here[new]):
-                    problems.append(f"plate {plate + 1}: filaments {old} and {new} print at the same "
-                                    f"height, so both use toolhead {head}'s filament")
+            loaded = group[0]
+            for n, new in enumerate(group[1:], start=1):
+                earlier = group[:n]
+                if not all(spans_here[new].clear_of(spans_here[e]) for e in earlier):
                     continue
-                # layer n prints what's around its middle
-                bottom = [z - (height if n else first) / 2 for n, z in enumerate(zs)]
-                start = next((n for n, b in enumerate(bottom) if b >= spans_here[old].high - EPS), None)
-                end = next((n for n, b in enumerate(bottom) if b >= spans_here[new].low - EPS), None)
-                if start is None or end is None:
-                    continue
-                spot = next((zs[n] for n in range(start, end + 1) if zs[n] not in busy), None)
+                done = max(spans_here[e].high for e in earlier)
+                spot = next((zs[k] for k, m in enumerate(middles) if m >= done - EPS), None)
                 if spot is None:
-                    problems.append(f"plate {plate + 1}: no free layer for the pause before filament {new}")
                     continue
-                busy.add(spot)
-                found.append(Pause(plate, spot, head, old, new))
-    return found, problems
+                found.append(Pause(plate, spot, head, loaded, new))
+                loaded = new
+    return found
+
+
+def first_loaded(plate_spans: dict[int, dict[int, Span]], toolhead_of: dict[int, int]) -> dict[tuple[int, int], int]:
+    """(plate, toolhead) -> the filament that toolhead starts the plate with"""
+    first: dict[tuple[int, int], int] = {}
+    for plate, spans_here in plate_spans.items():
+        for f in sorted(spans_here, key=lambda f: (spans_here[f].low, f)):
+            first.setdefault((plate, toolhead_of.get(f, f)), f)
+    return first
 
 
 # --- writing -----------------------------------------------------------
@@ -287,6 +304,10 @@ def add_pauses(xml: str | None, found: list[Pause], pause_gcode: str,
         return (text.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
                 .replace(">", "&gt;").replace("\n", "&#10;"))
 
+    # pauses on the same layer become one
+    merged: dict[tuple[int, float], list[Pause]] = {}
+    for p in found:
+        merged.setdefault((p.plate, round(p.z, 4)), []).append(p)
     blocks = {}
     for position, m in enumerate(_PLATE.finditer(xml or "")):
         plate_id = _PLATE_ID.search(m.group(1))
@@ -296,10 +317,11 @@ def add_pauses(xml: str | None, found: list[Pause], pause_gcode: str,
         body = blocks.get(plate, "")
         events = [(float(a.get("top_z", 0)) if _is_number(a.get("top_z")) else 0.0, e.group(0))
                   for e in _LAYER.finditer(body) for a in [dict(_ATTR.findall(e.group(1)))]]
-        for p in found:
-            if p.plate == plate:
-                events.append((p.z, f'<layer top_z="{p.z:g}" type="1" extruder="{p.toolhead}" color="" '
-                                    f'extra="{esc(message(p))}" gcode="{esc(pause_gcode)}"/>'))
+        for (where, z), group in merged.items():
+            if where == plate:
+                note = "; ".join(message(p) for p in group)
+                events.append((z, f'<layer top_z="{z:g}" type="1" extruder="{group[0].toolhead}" color="" '
+                                  f'extra="{esc(note)}" gcode="{esc(pause_gcode)}"/>'))
         mode = re.search(r'<mode\s+value="(\w+)"\s*/>', body)
         # layer tool changes only survive this mode; pauses work in any
         mode_value = mode.group(1) if mode else "MultiAsSingle"

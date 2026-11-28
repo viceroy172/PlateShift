@@ -103,6 +103,48 @@ def states(tree, into: set | None = None) -> set:
     return into
 
 
+_STATES: dict[str, frozenset] = {}
+
+
+def states_of(code: str) -> frozenset:
+    """the states in a painted triangle's code, without building the tree; codes
+    repeat a lot, so they're remembered. the hex as a number is the bitstream"""
+    code = code.upper()
+    found = _STATES.get(code)
+    if found is not None:
+        return found
+    bits, pos, out = int(code or "0", 16), 0, set()
+    # the nodes are stored depth first, so they can be read in a row. open: how
+    # many children each unfinished split still has, as deep as the tree goes
+    open_ = [1]
+    while open_:
+        open_[-1] -= 1
+        if not open_[-1]:
+            open_.pop()
+        split = (bits >> pos) & 3
+        pos += 2
+        if split:
+            pos += 2   # special side
+            if len(open_) >= MAX_DEPTH:
+                raise ValueError("painted colour data is nested implausibly deep")
+            open_.append(split + 1)
+            continue
+        state = (bits >> pos) & 3
+        pos += 2
+        if state == 3:
+            while True:
+                chunk = (bits >> pos) & 15
+                pos += 4
+                state += chunk
+                if chunk != 15:
+                    break
+        out.add(state)
+    if len(_STATES) > 200_000:
+        _STATES.clear()
+    found = _STATES[code] = frozenset(out)
+    return found
+
+
 def remap_tree(tree, mapping: dict[int, int]):
     if isinstance(tree, tuple):
         split, special, children = tree
@@ -120,7 +162,7 @@ def used_states(model_xml: str) -> dict[int, int]:
         counts[m.group(2)] = counts.get(m.group(2), 0) + 1
     totals: dict[int, int] = {}
     for code, n in counts.items():
-        for s in states(decode(code.upper())):
+        for s in states_of(code):
             totals[s] = totals.get(s, 0) + n
     return totals
 

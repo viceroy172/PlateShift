@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import REPO_URL, __version__
 from .convert import (ConversionError, analyse, convert, default_output, parse_plates, plate_names,
-                      plate_output, process_choices, unique_output)
+                      plate_output, process_choices, swap_layout, unique_output)
 from .price import cost_lines, parse_price, regional_currency
 from .printers import BY_KEY, TARGETS
 from .profiles import ProfileLibrary, locate, user_preset_dirs
@@ -85,6 +85,9 @@ def build_parser() -> argparse.ArgumentParser:
                       help="convert only these plates, renumbered from 1 (default: all of them)")
     conv.add_argument("--split", action="store_true",
                       help="save each plate as its own file, '... - plate 2.3mf'")
+    conv.add_argument("--pause-swap", action="store_true",
+                      help="when there are more colours than toolheads, keep them all by pausing to "
+                           "swap a spool where colours never print at the same height")
     conv.add_argument("-t", "--test-slice", action="store_true",
                       help="slice the result to check it works (Flash Studio, or OrcaSlicer without it)")
     conv.add_argument("--price", action="append", type=_parse_price, default=[], metavar='"PRESET=PRICE"',
@@ -202,6 +205,12 @@ def _convert(args, target, lib) -> int:
             jobs = _jobs(source, args, target)
             plan = analyse(source, target, lib)
             merge = None
+            if args.pause_swap and not args.merge:
+                if swap_layout(source, target, plan):
+                    merge = plan.swap_merge
+                elif len([f for f in plan.filaments if f.used]) > target.toolheads:
+                    print(f"{source.name}: some colours print at the same height, so they can't all be "
+                          "kept by pausing; similar colours are merged instead")
             if args.merge:
                 merge = [args.merge.get(f.index, t) for f, t in zip(plan.filaments, plan.merge, strict=True)]
         except ConversionError as exc:
@@ -212,7 +221,8 @@ def _convert(args, target, lib) -> int:
             try:
                 report = convert(source, output, target, lib, dict(args.filament), merge=merge, plan=plan,
                                  colours=dict(args.colour), process=args.process,
-                                 keep_design=args.keep_design, plates=plates, prices=dict(args.price))
+                                 keep_design=args.keep_design, plates=plates, prices=dict(args.price),
+                                 pause_swaps=args.pause_swap)
             except ConversionError as exc:
                 failures += 1
                 _err(f"{source.name}: {exc}")

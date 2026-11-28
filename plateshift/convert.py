@@ -179,23 +179,30 @@ class Report:
     warnings: list[str] = field(default_factory=list)
     extra: list[str] = field(default_factory=list)
     pauses: list = field(default_factory=list)   # heights.Pause, to swap a spool
+    # (plate, slot, source filament): a slot that starts a plate with another colour
+    # than the one it's shown with, when spools are swapped
+    loads: list[tuple[int, int, int]] = field(default_factory=list)
+    plates_out: int = 1   # plates in the converted file
 
     def lines(self) -> list[str]:
         out = [f"{self.source.name} -> {self.output.name}",
                f"  Printer: {self.printer}",
                f"  Process: {self.process} (+ {len(self.kept)} settings kept from the project)"]
-        swapped = {p.toolhead for p in self.pauses}
+        swapped = {p.toolhead for p in self.pauses} | {slot for _, slot, _ in self.loads}
         for s in self.slots:
             extra = f"  [{s.note}]" if s.note else ""
             if len(s.sources) > 1 and s.slot in swapped:
-                src = "colours " + " + ".join(map(str, s.sources)) + f", swapped at a pause ({s.source})"
+                src = "colours " + " + ".join(map(str, s.sources)) + f", swapped ({s.source})"
             elif len(s.sources) > 1:
                 src = "colours " + " + ".join(map(str, s.sources)) + f" merged ({s.source})"
             else:
                 src = f"{s.source} ({s.source_type})"
             out.append(f"  {self.slot_word} {s.slot} {s.colour}: {src} -> {s.target}{extra}")
+        for plate, slot, f in self.loads:
+            when = f"Before plate {plate + 1}" if self.plates_out > 1 else "Before printing"
+            out.append(f"  {when}: put colour {f} in {self.slot_word.lower()} {slot}")
         for p in self.pauses:
-            where = f" on plate {p.plate + 1}" if self.plate_count > 1 else ""
+            where = f" on plate {p.plate + 1}" if self.plates_out > 1 else ""
             out.append(f"  Pause at {p.z:g} mm{where}: put colour {p.new} in {self.slot_word.lower()} {p.toolhead}")
         if self.repainted:
             out.append(f"  Repainted {self.repainted} triangles for the merged colours")
@@ -529,23 +536,43 @@ def analyse(source: Path, target: Target, lib: ProfileLibrary) -> Plan:
                 if f.index in usage:
                     f.used = True
                     f.usage = usage[f.index]
-            swap = _swap_merge(zin, settings, filaments, target.toolheads)
         candidates = lib.compatible("filament", target.machine, include_user=True)
-        plan = Plan(filaments, auto_merge(filaments, target.toolheads), {}, candidates, swap_merge=swap)
+        plan = Plan(filaments, auto_merge(filaments, target.toolheads), {}, candidates)
         fill_presets(plan)
         return plan
 
 
+def _layer_heights(settings: dict) -> tuple[float, float]:
+    """(first layer, every other layer) of a print profile"""
+    height = _as_float(settings.get("layer_height"), 0.2) or 0.2
+    return _as_float(settings.get("initial_layer_print_height"), height) or height, height
+
+
 def _spans(models: dict[str, str], model_settings: str | None, plate_of: dict, events: dict,
            settings: dict) -> dict:
-    return heights.spans(models, MAIN_MODEL, model_settings, plate_of, events,
-                         _as_float(settings.get("layer_height"), 0.2) or 0.2)
+    first, height = _layer_heights(settings)
+    return heights.spans(models, MAIN_MODEL, model_settings, plate_of, events, height, first)
+
+
+def swap_layout(source: Path, target: Target, plan: Plan) -> list[int] | None:
+    """a toolhead per filament keeping every used colour by swapping spools at
+    pauses, when there are more colours than toolheads and that's possible; also
+    kept as plan.swap_merge. slower than analyse() on big models, so it's separate.
+    never raises: an odd file just means no swap layout"""
+    used = [f for f in plan.filaments if f.used]
+    if len(used) <= target.toolheads:
+        return None
+    try:
+        with _open(Path(source)) as zin:
+            plan.swap_merge = _swap_merge(zin, _read_project(zin, Path(source).name), plan.filaments,
+                                          target.toolheads)
+    except Exception:
+        plan.swap_merge = None
+    return plan.swap_merge
 
 
 def _swap_merge(zin: zipfile.ZipFile, settings: dict, filaments: list[SourceFilament],
                 toolheads: int) -> list[int] | None:
-    """a toolhead per filament keeping every used colour by swapping spools at pauses,
-    when there are more colours than toolheads and that's possible"""
     used = [f for f in filaments if f.used]
     names = zin.namelist()
     if len(used) <= toolheads or MAIN_MODEL not in names:
@@ -557,8 +584,10 @@ def _swap_merge(zin: zipfile.ZipFile, settings: dict, filaments: list[SourceFila
     events = heights.layer_events(zin.read(CUSTOM_GCODE).decode("utf-8", "replace")
                                   if CUSTOM_GCODE in names else None)
     plate_of, _ = _plate_of_instances(model_settings)
+    # a toolhead keeps one filament preset, so only the same material can share it
+    family = {f.index: _family(f.type.upper()) for f in filaments}
     head = heights.swap_merge(_spans(models, model_settings, plate_of, events, settings),
-                              [f.index for f in used], toolheads)
+                              [f.index for f in used], toolheads, lambda a, b: family[a] == family[b])
     if head is None:
         return None
     leads = {}
@@ -1222,14 +1251,15 @@ class _Conversion:
         xml = self.current(CUSTOM_GCODE) if CUSTOM_GCODE in self.entries else None
         events = heights.layer_events(xml)
         toolhead_of = {f.index: h for f, h in zip(plan.filaments, plan.merge, strict=True)}
-        height = _as_float(settings.get("layer_height"), 0.2) or 0.2
-        first = _as_float(settings.get("initial_layer_print_height"), height) or height
-        taken = {plate: {float(e["top_z"]) for e in plate_events if heights._is_number(e.get("top_z"))}
-                 for plate, plate_events in events.items()}
-        found, problems = heights.pauses(_spans(self.models, self.model_settings, plate_of, events, settings),
-                                         toolhead_of, first, height, taken)
-        self.report.warnings.extend(problems)
+        first, height = _layer_heights(settings)
+        spans = _spans(self.models, self.model_settings, plate_of, events, settings)
+        found = heights.pauses(spans, toolhead_of, first, height)
         self.report.pauses = found
+        # a toolhead is shown in its lead colour; say when a plate starts with another
+        lead = {h: _lead(_group(plan, plan.merge, h)).index for h in set(plan.merge)}
+        shared = {h for h in set(plan.merge) if len(_group(plan, plan.merge, h)) > 1}
+        self.report.loads = sorted((plate, h, f) for (plate, h), f in heights.first_loaded(spans, toolhead_of).items()
+                                   if h in shared and f != lead.get(h))
         return found
 
     def write_pauses(self, found: list, plan: Plan, settings: dict) -> None:
@@ -1562,8 +1592,6 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         keep = _kept_plates(plates, plate_count)
         settings = _rewrite_settings(src, lib, target, overrides or {}, plan, job.report, colours,
                                      process, keep_design)
-        if target.toolheads == 1 and len(plan.filaments) > 1:
-            job.report.warnings.append("all colours print in one filament on this printer")
         _set_prices(settings, prices or {}, job.report)
         _check_diameters(src, settings, plan, job.report)
         old_box = _bed_box(src.get("printable_area"))
@@ -1571,7 +1599,10 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         if keep is not None:
             plate_of, plate_count = job.choose_plates(keep, plate_of, plate_count, old_box)
             _pick_plates(settings, keep)
+        job.report.plates_out = plate_count
         found = job.plan_pauses(plan, settings, plate_of) if pause_swaps else []
+        if target.toolheads == 1 and len(plan.filaments) > 1 and not found:
+            job.report.warnings.append("all colours print in one filament on this printer")
         job.recolour(plan)
         if found:
             job.write_pauses(found, plan, settings)
