@@ -775,6 +775,16 @@ class App:
         preset = self.head_preset(t)
         if not preset:
             return
+        # one at a time: the same cog again brings it forward, another cog swaps it
+        old = getattr(self, "price_window", None)
+        if old is not None and old.winfo_exists():
+            if getattr(self, "price_head", None) == t:
+                old.deiconify()
+                old.lift()
+                old.focus_set()
+                return
+            old.destroy()
+        self.price_head = t
         win = tk.Toplevel(self.root)
         win.title("Filament price")
         win.resizable(False, False)
