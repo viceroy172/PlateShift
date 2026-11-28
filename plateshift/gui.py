@@ -628,7 +628,7 @@ class App:
                 return
             old.destroy()
         self.plates_source = source
-        win = tk.Toplevel(self.root)
+        win = self.popup()
         win.title(source.name)
         win.transient(self.root)
         shown = [0]
@@ -785,7 +785,7 @@ class App:
                 return
             old.destroy()
         self.price_head = t
-        win = tk.Toplevel(self.root)
+        win = self.popup()
         win.title("Filament price")
         win.resizable(False, False)
         win.transient(self.root)
@@ -906,7 +906,7 @@ class App:
         if getattr(self, "about_window", None) is not None and self.about_window.winfo_exists():
             self.about_window.lift()
             return
-        win = self.about_window = tk.Toplevel(self.root)
+        win = self.about_window = self.popup()
         win.title("About PlateShift")
         win.resizable(False, False)
         win.transient(self.root)
@@ -944,7 +944,7 @@ class App:
         if getattr(self, "options_window", None) is not None and self.options_window.winfo_exists():
             self.options_window.lift()
             return
-        win = self.options_window = tk.Toplevel(self.root)
+        win = self.options_window = self.popup()
         win.title("PlateShift options")
         win.resizable(False, False)
         win.transient(self.root)
@@ -1023,6 +1023,32 @@ class App:
         if self.watcher is watcher:
             self.root.after(2000, self.watch_tick)
 
+    def popup(self, size: tuple[int, int] | None = None) -> tk.Toplevel:
+        """a new window, shown centred on the main one once it's been filled in
+        (hidden till then, so it doesn't flash up in the corner first)"""
+        win = tk.Toplevel(self.root)
+        win.withdraw()
+        if size:
+            win.geometry("{}x{}".format(*size))
+        win.after_idle(lambda: self.centre(win, size))
+        return win
+
+    def centre(self, win: tk.Toplevel, size: tuple[int, int] | None = None):
+        if not win.winfo_exists():
+            return
+        win.update_idletasks()
+        # its own size, or as big as its contents
+        w, h = size or (win.winfo_reqwidth(), win.winfo_reqheight())
+        root = self.root
+        # winfo_x is the outside of the frame, which is what geometry places
+        x = root.winfo_x() + (root.winfo_width() - w) // 2
+        y = root.winfo_y() + (root.winfo_height() - h) // 2
+        # keep it on the screen, title bar and all
+        x = max(0, min(x, root.winfo_screenwidth() - w - 16))
+        y = max(0, min(y, root.winfo_screenheight() - h - 80))
+        win.geometry(f"+{x}+{y}")
+        win.deiconify()
+
     def bring_forward(self):
         self.root.deiconify()
         self.root.lift()
@@ -1039,7 +1065,7 @@ class App:
         old = getattr(self, "send_window", None)
         if old is not None and old.winfo_exists():
             old.destroy()
-        win = self.send_window = tk.Toplevel(self.root)
+        win = self.send_window = self.popup()
         win.title("Send to printer")
         win.resizable(False, False)
         win.transient(self.root)
@@ -1195,7 +1221,7 @@ class App:
         if getattr(self, "wizard_window", None) is not None and self.wizard_window.winfo_exists():
             self.wizard_window.lift()
             return
-        win = self.wizard_window = tk.Toplevel(self.root)
+        win = self.wizard_window = self.popup()
         win.title("Add a printer")
         win.resizable(False, False)
         win.transient(self.root)
@@ -1310,9 +1336,8 @@ class App:
             self.licences_window.lift()
             return
         from .licence_texts import LICENCES
-        win = self.licences_window = tk.Toplevel(self.root)
+        win = self.licences_window = self.popup((820, 560))
         win.title("PlateShift licences")
-        win.geometry("820x560")
         win.minsize(560, 360)
         box = ttk.Frame(win, padding=12)
         box.pack(fill="both", expand=True)
@@ -1641,7 +1666,7 @@ class App:
         old = getattr(self, "results_window", None)
         if old is not None and old.winfo_exists():
             old.destroy()
-        win = self.results_window = tk.Toplevel(self.root)
+        win = self.results_window = self.popup()
         win.title("Conversion results")
         win.resizable(False, False)
         win.transient(self.root)
