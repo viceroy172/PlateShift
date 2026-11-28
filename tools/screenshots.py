@@ -99,6 +99,41 @@ def _plate_picture(cubes: list[tuple[int, tuple[int, int, int]]]) -> bytes:
     return _png(size, size, pixel)
 
 
+def _layered_picture(colours: list[tuple[int, int, int]]) -> bytes:
+    """one cube in bands of colour from the bottom up, like a layered sign"""
+    size, x0, y0, width, top, front = 256, 78, 48, 100, 30, 130
+
+    def pixel(px, py):
+        if x0 <= px < x0 + width and y0 <= py < y0 + top + front:
+            if py < y0 + top:   # the top is the last colour
+                return bytes(min(255, c + 25) for c in colours[-1]) + b"\xff"
+            # the front: lowest band at the bottom
+            i = min(len(colours) - 1, int((y0 + top + front - 1 - py) / front * len(colours)))
+            return bytes(int(c * 0.78) for c in colours[i]) + b"\xff"
+        return b"\0\0\0\0"
+    return _png(size, size, pixel)
+
+
+def _layered_project(work: Path, profiles: Path) -> Path:
+    """a 20 mm cube that changes colour every 4 mm: five colours, more than the
+    creator 5 pro's four toolheads, but never two at the same height"""
+    colours = ["#1E3A8A", "#F5F5F5", "#D32F2F", "#2E7D32", "#F9A825"]
+    settings = e2e.bambu_project(profiles, ["Bambu PLA Basic @BBL X1C"] * len(colours))
+    settings["filament_colour"] = colours
+    src = write_project(work / "Layered sign.3mf", settings, [[(128, 128)]], size=20)
+    changes = ['<?xml version="1.0" encoding="utf-8"?>', "<custom_gcodes_per_layer>", "<plate>",
+               '<plate_info id="1"/>']
+    for i, colour in enumerate(colours[1:], start=2):
+        changes.append(f'<layer top_z="{4 * (i - 1)}" type="2" extruder="{i}" color="{colour}" extra="" '
+                       'gcode="tool_change"/>')
+    changes += ['<mode value="MultiAsSingle"/>', "</plate>", "</custom_gcodes_per_layer>", ""]
+    rgb = [tuple(int(c[i:i + 2], 16) for i in (1, 3, 5)) for c in colours]
+    with zipfile.ZipFile(src, "a") as z:
+        z.writestr("Metadata/custom_gcode_per_layer.xml", "\n".join(changes))
+        z.writestr("Metadata/plate_1.png", _layered_picture(rgb))
+    return src
+
+
 def _windows_path(path: Path) -> str:
     if sys.platform == "win32":
         return str(path)
@@ -125,6 +160,7 @@ def main() -> int:
         z.writestr("Metadata/plate_1.png", _plate_picture([(14, (20, 20, 20)), (96, (240, 240, 240)),
                                                            (178, (255, 128, 0))]))
         z.writestr("Metadata/plate_2.png", _plate_picture([(96, (0, 170, 0))]))
+    layered = _layered_project(work, args.profiles)
     settings = work / "settings.json"
     settings.write_text(json.dumps({"printer": "Flashforge Creator 5 Pro", "test_slice": True, "currency": "$",
                                     "open_in_by_printer": {"c5p": "OrcaSlicer"}}))
@@ -192,6 +228,13 @@ def main() -> int:
     step(lambda: (app.results_window.deiconify(), app.results_window.attributes("-topmost", True),
                   app.results_window.lift()))
     step(lambda: shoot("results", app.results_window, "Conversion results"))
+    # more colours than toolheads, but at different heights: the pause to swap tick
+    step(lambda: app.results_window.destroy())
+    step(lambda: app.handle_files([layered]))
+    step(lambda: None, lambda: getattr(app, "plan", None) is not None and not app.busy
+         and app.swap_frame.winfo_exists() and app.swap_frame.winfo_children())
+    step(lambda: app.swap_frame.winfo_children()[0].invoke())
+    step(lambda: shoot("pause_swap"))
     root.after(1500, drive)
     root.mainloop()
     sys.stdout.reconfigure(errors="replace")  # the log has ✓ in it

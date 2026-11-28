@@ -511,7 +511,8 @@ class App:
             tk.Label(left, width=2, bg=f.colour, relief="solid", bd=1).grid(row=row, column=0, padx=(0, 6), pady=1)
             name = (f.name or "(unnamed)").split("@")[0].strip()
             ttk.Label(left, text=f"{f.index}. {name} ({f.type})").grid(row=row, column=1, sticky="w")
-            use = f"{100 * f.usage / total:.0f}%" if f.used else "unused"
+            # share of the painting; colours used whole (an object, a part, a height) say so
+            use = (f"{100 * f.usage / total:.0f}%" if f.usage else "used") if f.used else "unused"
             ttk.Label(left, text=use, foreground=MUTED, width=7, anchor="e").grid(row=row, column=2)
             var = tk.StringVar(value=str(t))
             combo = ttk.Combobox(left, textvariable=var, values=heads, width=4, state="readonly")

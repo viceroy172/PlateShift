@@ -165,6 +165,21 @@ changes the colour the slicer shows, not what gets printed. Projects with more c
 printer has toolheads start with the closest colours already merged. Several files
 at once are matched automatically.
 
+**Pause to swap filament:** when a project has more colours than the printer has
+toolheads, but some of them never print at the same height (a sign or bookmark that
+changes colour by layer, say), the panel offers **Pause to swap filament instead of
+merging colours**. It's off by default, because someone has to be at the printer.
+Tick it and every colour keeps its own colour: colours that never meet share a
+toolhead, and the print pauses on the layer where the next one starts. The results
+window and the log say which spool goes in which toolhead before printing, and at
+which height each pause comes. When it pauses, change the filament from the printer's
+screen, load until the new colour comes through, and resume. On printers with a prime
+tower the head moves over the tower before it pauses, so the fresh filament oozes
+there and not on your print. Only filaments of the same kind share a toolhead (PLA
+with PLA, not with PETG). Tested on the Creator 5 Pro and the K1 Max.
+
+![Pause to swap filament ticked for a five-colour layered project on a four-toolhead printer](screenshots/pause_swap.png)
+
 Projects with more than one plate get a tick per plate: untick the ones you don't
 want and the rest are renumbered from 1. Tick **One file per plate** to save each
 plate as its own project (`Model - C5P - plate 2.3mf`). The enlarged plate pictures
@@ -246,6 +261,7 @@ python -m plateshift convert "Model.3mf" -m "5=2,6=3"         # colour 5 -> tool
 python -m plateshift convert "Model.3mf" -c 3=#2E7D32         # show toolhead 3 in your green
 python -m plateshift convert "Model.3mf" --plates 1,3-4         # only these plates, renumbered 1-3
 python -m plateshift convert "Model.3mf" --split                # a file per plate
+python -m plateshift convert "Sign.3mf" --pause-swap             # keep every colour, pause to swap spools
 python -m plateshift convert "Model.3mf" -f 1="FilX SBS @FF C5P" --test-slice
 python -m plateshift convert "Model.3mf" -t --price "Generic PLA @FF C5P=350"   # your price, and the cost
 python -m plateshift convert *.3mf --printer k1max -o converted\
@@ -299,6 +315,10 @@ The original file is never modified.
 - On the Creality CFS printers the prime tower is large (around 65 mm square), so a
   model that nearly fills the bed leaves no room for it. PlateShift warns when that
   happens.
+- Pause to swap filament isn't offered when objects have their own layer heights
+  (variable layer height), as the pauses could land on the wrong layer. Where the
+  printer parks for the swap is up to its firmware: the Creator 5 Pro goes to the back
+  right corner.
 - Check the first layer and supports in the the slicer before printing anything large.
 
 ## How it works
