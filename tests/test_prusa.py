@@ -103,6 +103,68 @@ class ModelTests(unittest.TestCase):
         self.assertNotIn("custom_gcode", " ".join(zipfile.ZipFile(self.translate(change_at=None)).namelist()))
 
 
+class BedTests(unittest.TestCase):
+    # the test bed is 250 x 210: beds are 97.9 mm apart (0.3 of the diagonal), so
+    # 347.9 mm across and 307.9 mm up from one to the next
+    def test_beds_are_numbered_as_prusaslicer_does(self):
+        beds = prusa.Beds(["0x0", "250x0", "250x210", "0x210"])
+        self.assertAlmostEqual(beds.stride[0], 250 + 0.3 * (250 ** 2 + 210 ** 2) ** 0.5)
+        self.assertEqual(beds.of(125, 105)[0], 0)
+        self.assertEqual(beds.of(125 + beds.stride[0], 105)[0], 1)      # right
+        self.assertEqual(beds.of(125, 105 + beds.stride[1])[0], 2)      # behind
+        self.assertEqual(beds.of(125 + beds.stride[0], 105 + beds.stride[1])[0], 3)
+        self.assertEqual(beds.of(125 + 2 * beds.stride[0], 105)[0], 4)
+
+    def test_each_bed_becomes_a_plate(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        src = write_prusa_project(tmp / "beds.3mf", change_at=None)
+        beds = prusa.Beds(["0x0", "250x0", "250x210", "0x210"])
+        sx, sy = beds.stride
+        with zipfile.ZipFile(src) as z:
+            entries = {n: z.read(n) for n in z.namelist()}
+        model = entries["3D/3dmodel.model"].decode()
+        # the plain object's two copies go to bed 2 (behind) and bed 1 (to the right)
+        model = model.replace("0 0 1 60 60 0", f"0 0 1 60 {60 + sy} 0").replace("0 0 1 60 160 0",
+                                                                                f"0 0 1 {60 + sx} 160 0")
+        entries["3D/3dmodel.model"] = model.encode()
+        entries[prusa.CUSTOM_GCODE] = (
+            b'<?xml version="1.0" encoding="utf-8"?>\n'
+            b'<custom_gcodes_per_print_z bed_idx="0"><code print_z="2" type="0" extruder="1" color="#111111" '
+            b'extra="" gcode="M600"/><mode value="SingleExtruder"/></custom_gcodes_per_print_z>\n'
+            b'<custom_gcodes_per_print_z bed_idx="2"><code print_z="4" type="1" extruder="1" color="" '
+            b'extra="Swap &quot;now&quot;" gcode="M601"/><mode value="SingleExtruder"/></custom_gcodes_per_print_z>\n')
+        entries[prusa.WIPE_TOWER] = (
+            b'<?xml version="1.0" encoding="utf-8"?>\n'
+            b'<wipe_tower_information bed_idx="0" position_x="170" position_y="140" rotation_deg="0"/>\n'
+            b'<wipe_tower_information bed_idx="1" position_x="20" position_y="30" rotation_deg="0"/>\n'
+            b'<wipe_tower_information bed_idx="2" position_x="200" position_y="10" rotation_deg="0"/>\n')
+        with zipfile.ZipFile(src, "w") as z:
+            for n, data in entries.items():
+                z.writestr(n, data)
+        out = tmp / "bambu.3mf"
+        with zipfile.ZipFile(src) as z:
+            prusa.translate(z, out)
+
+        config = read(out, "Metadata/model_settings.config")
+        plates = re.findall(r"<plate>(.*?)</plate>", config, re.S)
+        self.assertEqual(len(plates), 3)
+        on = [re.findall(r'key="object_id" value="(\d+)"/><metadata key="instance_id" value="(\d+)"', p)
+              for p in plates]
+        self.assertEqual(on, [[("3", "0")], [("4", "1")], [("4", "0")]])   # bed 0, 1, 2 in order
+        # three plates: two columns, plate 2 to the right, plate 3 below plate 1 (orca's layout)
+        items = re.findall(r'transform="1 0 0 0 1 0 0 0 1 ([-\d.]+) ([-\d.]+) 0"',
+                           read(out, "3D/3dmodel.model"))
+        self.assertEqual([(round(float(x)), round(float(y))) for x, y in items],
+                         [(100, 100), (60, 60 - 252), (60 + 300, 160)])
+        xml = read(out, "Metadata/custom_gcode_per_layer.xml")
+        self.assertIn('<plate_info id="1"/>\n<layer top_z="2" type="0"', xml)
+        self.assertIn('<plate_info id="3"/>\n<layer top_z="4" type="1" extruder="1" color="" '
+                      'extra="Swap &quot;now&quot;"', xml)
+        s = json.loads(read(out, "Metadata/project_settings.config"))
+        self.assertEqual((s["wipe_tower_x"], s["wipe_tower_y"]), (["170", "20", "200"], ["140", "30", "10"]))
+
+
 class ConvertTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

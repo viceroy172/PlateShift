@@ -155,7 +155,7 @@ def _inspect(path: Path, target, lib) -> int:
     if len(names) > 1:
         print(f"  {len(names)} plates: " + ", ".join(names))
     for f, t in zip(plan.filaments, plan.merge, strict=True):
-        use = f"{100 * f.usage / total:3.0f}%" if f.used else "unused"
+        use = (f"{100 * f.usage / total:3.0f}%" if f.usage else "used") if f.used else "unused"
         print(f"  colour {f.index} {f.colour} {use:>6}  {f.name} ({f.type}) -> {word} {t}")
     for t in plan.toolheads():
         note = f"  [{plan.notes[t]}]" if plan.notes.get(t) else ""

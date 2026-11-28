@@ -18,7 +18,7 @@ import re
 import tempfile
 import zipfile
 from pathlib import Path
-from xml.sax.saxutils import quoteattr
+from xml.sax.saxutils import quoteattr, unescape
 
 CONFIG = "Metadata/Slic3r_PE.config"
 MODEL_CONFIG = "Metadata/Slic3r_PE_model.config"
@@ -122,6 +122,11 @@ PAINT = ((b' slic3rpe:mmu_segmentation="', b' paint_color="'),
          (b' slic3rpe:custom_supports="', b' paint_supports="'),
          (b' slic3rpe:custom_seam="', b' paint_seam="'))
 
+def _q(value) -> str:
+    """an attribute value, always in double quotes: bambu's files and our readers expect them"""
+    return quoteattr(str(value), {chr(34): "&quot;", chr(10): "&#10;", chr(13): "&#13;"})
+
+
 _LINE = re.compile(r"^; (\w+) = (.*)$", re.M)
 _OBJECT = re.compile(rb'<object\b([^>]*)>(.*?)</object>', re.S)
 _ATTR = re.compile(rb'([\w:]+)="([^"]*)"')
@@ -194,7 +199,7 @@ def _orca_settings(config: dict[str, str], keys=None) -> dict[str, str]:
     return out
 
 
-def project_settings(config: dict[str, str], wipe_tower: tuple[str, str] | None = None) -> dict:
+def project_settings(config: dict[str, str], towers: list[tuple[str, str]] | None = None) -> dict:
     """a bambu-style project_settings.config made from prusaslicer's"""
     names = split(config.get("filament_settings_id", ""))
     count = max(len(names), len(split(config.get("nozzle_diameter", ""))), 1)
@@ -226,10 +231,11 @@ def project_settings(config: dict[str, str], wipe_tower: tuple[str, str] | None 
     }
     out.update(_orca_settings(config))
     # the tower is placed per plate in bambu projects
-    x, y = wipe_tower or (out.get("wipe_tower_x"), out.get("wipe_tower_y"))
-    for key, value in (("wipe_tower_x", x), ("wipe_tower_y", y)):
-        if value not in (None, ""):
-            out[key] = [str(value)]
+    towers = towers or [(out.get("wipe_tower_x"), out.get("wipe_tower_y"))]
+    for i, key in enumerate(("wipe_tower_x", "wipe_tower_y")):
+        values = [str(t[i]) for t in towers if t[i] not in (None, "")]
+        if len(values) == len(towers):
+            out[key] = values
         else:
             out.pop(key, None)
     return out
@@ -276,12 +282,62 @@ def _split_mesh(body: bytes, volumes: list[dict]) -> list[bytes]:
     return meshes
 
 
+# --- beds (prusaslicer 2.9 can have several, bambu calls them plates) ----------
+
+_QUADRANT = (2 ** 31 - 1) // 4
+
+
+def _grid_index(x: int, y: int) -> int:
+    """prusaslicer's number for the bed at grid position x, y: a spiral out from bed 0
+    (BedsGrid::grid_coords2index)"""
+    ax, ay = abs(x) + 1, abs(y) + 1
+    a = max(ax, ay)
+    if ax == a and ay == a:
+        index = a * a - 1
+    elif ax == a:
+        index = a * a - 2 * (a - 1) + abs(y) - 1
+    else:
+        index = a * a - (a - 1) + abs(x) - 1
+    quadrant = 0 if x >= 0 and y >= 0 else 1 if x >= 0 else 2 if y >= 0 else 3
+    return quadrant * _QUADRANT + index
+
+
+class Beds:
+    """prusaslicer's beds: the size of one and the gap between them (MultipleBeds::bed_gap)"""
+
+    def __init__(self, bed_shape: list[str]):
+        points = [tuple(float(v) for v in p.split("x")) for p in bed_shape if "x" in p] or [(0, 0), (250, 210)]
+        xs, ys = [p[0] for p in points], [p[1] for p in points]
+        self.box = (min(xs), min(ys), max(xs), max(ys))
+        width, depth = self.box[2] - self.box[0], self.box[3] - self.box[1]
+        gap = min(100.0, (width * width + depth * depth) ** 0.5 * 0.3)
+        self.size = (width, depth)
+        self.stride = (width + gap, depth + gap)
+
+    def of(self, x: float, y: float) -> tuple[int, tuple[float, float]]:
+        """(the bed a point is on, that bed's offset from bed 0)"""
+        cx, cy = (self.box[0] + self.box[2]) / 2, (self.box[1] + self.box[3]) / 2
+        gx, gy = round((x - cx) / self.stride[0]), round((y - cy) / self.stride[1])
+        return _grid_index(gx, gy), (gx * self.stride[0], gy * self.stride[1])
+
+    def plate_offset(self, plate: int, plates: int) -> tuple[float, float]:
+        """where bambu studio and orca put a plate (as convert._plate_centre)"""
+        value = plates ** 0.5
+        columns = round(value) + 1 if value > round(value) else round(value)
+        row, col = divmod(plate, columns)
+        return col * self.size[0] * 1.2, -row * self.size[1] * 1.2
+
+
+_TRANSFORM = re.compile(rb'\btransform="([^"]*)"')
+
+
 def _metadata(key: str, value) -> str:
-    return f"<metadata key={quoteattr(key)} value={quoteattr(str(value))}/>"
+    return f"<metadata key={_q(key)} value={_q(str(value))}/>"
 
 
-def _rebuild_model(model: bytes, objects: dict[str, dict]) -> tuple[bytes, str, dict[str, str]]:
-    """(the main model, bambu's model_settings.config, old object id -> new)"""
+def _rebuild_model(model: bytes, objects: dict[str, dict], beds: Beds | None = None
+                   ) -> tuple[bytes, str, dict[int, int]]:
+    """(the main model, bambu's model_settings.config, prusaslicer bed -> plate, 0-based)"""
     for old, new in PAINT:
         model = model.replace(old, new)
     resources, settings, new_id = [], [], {}
@@ -329,9 +385,10 @@ def _rebuild_model(model: bytes, objects: dict[str, dict]) -> tuple[bytes, str, 
         new_id[oid] = str(pid)
         settings.append("\n".join(lines).replace("{id}", str(pid)))
 
-    # the build: items now point at the new ids, and each is an instance on plate 1
-    instances, seen = [], {}
-    items = []
+    # the build: items now point at the new ids; each is an instance on the plate made
+    # from its prusaslicer bed
+    beds = beds or Beds([])
+    placed, seen = [], {}
     for m in _ITEM.finditer(model):
         attrs = _attrs(m.group(1))
         old = attrs.get("objectid", "")
@@ -340,9 +397,21 @@ def _rebuild_model(model: bytes, objects: dict[str, dict]) -> tuple[bytes, str, 
         n = seen.get(old, 0)
         seen[old] = n + 1
         rest = re.sub(rb'\bobjectid="[^"]*"', b'objectid="%s"' % new_id[old].encode(), m.group(1))
+        numbers = (attrs.get("transform") or "1 0 0 0 1 0 0 0 1 0 0 0").split()
+        bed, shift = beds.of(float(numbers[9]), float(numbers[10])) if len(numbers) == 12 else (0, (0, 0))
+        placed.append((rest, new_id[old], n, bed, shift, numbers))
+    plate_of = {bed: plate for plate, bed in enumerate(sorted({p[3] for p in placed}))}
+    items, instances = [], {plate: [] for plate in plate_of.values()}
+    for rest, oid, n, bed, shift, numbers in placed:
+        plate = plate_of[bed]
+        if len(plate_of) > 1 and len(numbers) == 12:
+            ox, oy = beds.plate_offset(plate, len(plate_of))
+            numbers[9] = f"{float(numbers[9]) - shift[0] + ox:.6g}"
+            numbers[10] = f"{float(numbers[10]) - shift[1] + oy:.6g}"
+            rest = _TRANSFORM.sub(b'transform="' + " ".join(numbers).encode() + b'"', rest)
         items.append(b"<item" + rest.rstrip(b"/") + b"/>")
-        instances.append(f'<model_instance>{_metadata("object_id", new_id[old])}{_metadata("instance_id", n)}'
-                         f'</model_instance>')
+        instances[plate].append(f'<model_instance>{_metadata("object_id", oid)}{_metadata("instance_id", n)}'
+                                f'</model_instance>')
     head_end = model.find(b"<resources")
     head = model[:head_end] if head_end >= 0 else b'<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter">'
     head = re.sub(rb'<metadata name="Application">[^<]*</metadata>',
@@ -354,37 +423,65 @@ def _rebuild_model(model: bytes, objects: dict[str, dict]) -> tuple[bytes, str, 
     head = re.sub(rb'\s*<metadata name="slic3rpe:Version3mf">[^<]*</metadata>', b"", head)
     out = (head + b"<resources>\n" + b"\n".join(resources) + b"\n</resources>\n<build>\n"
            + b"\n".join(items) + b"\n</build>\n</model>\n")
+    plates = "".join(f'\n<plate>\n{_metadata("plater_id", plate + 1)}{_metadata("plater_name", "")}\n'
+                     + "\n".join(instances[plate]) + "\n</plate>" for plate in sorted(instances))
     config = ('<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "\n".join(settings)
-              + '\n<plate>\n' + _metadata("plater_id", 1) + _metadata("plater_name", "") + "\n"
-              + "\n".join(instances) + "\n</plate>\n</config>\n")
-    return out, config, new_id
+              + plates + "\n</config>\n")
+    return out, config, plate_of
 
 
-def _custom_gcode(text: str) -> str | None:
-    """prusaslicer's colour changes by height, the bambu way (one plate)"""
-    import xml.etree.ElementTree as ET
-    root = ET.fromstring(text)
-    codes = root.findall("code")
-    if not codes:
-        return None
+_BED_BLOCK = re.compile(r"<custom_gcodes_per_print_z\b([^>]*)>(.*?)</custom_gcodes_per_print_z>", re.S)
+_CODE = re.compile(r"<code\b([^>]*?)/?>")
+_MODE = re.compile(r'<mode\b[^>]*\bvalue="([^"]*)"')
+_TOWER = re.compile(r"<wipe_tower_information\b([^>]*?)/?>")
+
+
+def _xml_attrs(raw: str) -> dict[str, str]:
+    return {k: unescape(v, {"&quot;": '"', "&apos;": "'"}) for k, v in re.findall(r'([\w:]+)="([^"]*)"', raw)}
+
+
+def _bed_number(attrs: dict) -> int:
+    try:
+        return int(attrs.get("bed_idx", 0))
+    except ValueError:
+        return 0
+
+
+def _custom_gcode(text: str, plate_of: dict[int, int]) -> str | None:
+    """prusaslicer's colour changes by height, the bambu way: a block per plate"""
     named = {"M600": "0", "M601": "1", "tool_change": "2"}
-    lines = ['<?xml version="1.0" encoding="utf-8"?>', "<custom_gcodes_per_layer>", "<plate>",
-             '<plate_info id="1"/>']
-    for c in codes:
-        kind = c.get("type") or named.get(c.get("gcode", ""), "4")
-        lines.append(f'<layer top_z={quoteattr(c.get("print_z", "0"))} type={quoteattr(kind)} '
-                     f'extruder={quoteattr(c.get("extruder", "1"))} color={quoteattr(c.get("color", ""))} '
-                     f'extra={quoteattr(c.get("extra", ""))} gcode={quoteattr(c.get("gcode", ""))}/>')
-    mode = root.find("mode")
-    value = mode.get("value", "MultiAsSingle") if mode is not None else "MultiAsSingle"
-    lines.append(f"<mode value={quoteattr(value)}/>")
-    lines += ["</plate>", "</custom_gcodes_per_layer>", ""]
-    return "\n".join(lines)
+    blocks = []
+    for b in _BED_BLOCK.finditer(text):
+        plate = plate_of.get(_bed_number(_xml_attrs(b.group(1))))
+        codes = [_xml_attrs(c.group(1)) for c in _CODE.finditer(b.group(2))]
+        if plate is None or not codes:
+            continue
+        lines = ["<plate>", f'<plate_info id="{plate + 1}"/>']
+        for c in codes:
+            kind = c.get("type") or named.get(c.get("gcode", ""), "4")
+            lines.append(f'<layer top_z={_q(c.get("print_z", "0"))} type={_q(kind)} '
+                         f'extruder={_q(c.get("extruder", "1"))} color={_q(c.get("color", ""))} '
+                         f'extra={_q(c.get("extra", ""))} gcode={_q(c.get("gcode", ""))}/>')
+        mode = _MODE.search(b.group(2))
+        lines.append(f"<mode value={_q(mode.group(1) if mode else 'MultiAsSingle')}/>")
+        lines.append("</plate>")
+        blocks.append((plate, lines))
+    if not blocks:
+        return None
+    out = ['<?xml version="1.0" encoding="utf-8"?>', "<custom_gcodes_per_layer>"]
+    for _, lines in sorted(blocks):
+        out += lines
+    return "\n".join(out + ["</custom_gcodes_per_layer>", ""])
 
 
-def _wipe_tower(text: str) -> tuple[str, str] | None:
-    m = re.search(r'position_x="([^"]+)"\s+position_y="([^"]+)"', text)
-    return (m.group(1), m.group(2)) if m else None
+def _wipe_towers(text: str) -> dict[int, tuple[str, str]]:
+    """prusaslicer bed -> where its prime tower is"""
+    found = {}
+    for m in _TOWER.finditer(text):
+        a = _xml_attrs(m.group(1))
+        if "position_x" in a and "position_y" in a:
+            found[_bed_number(a)] = (a["position_x"], a["position_y"])
+    return found
 
 
 # --- the whole file ------------------------------------------------------------
@@ -393,10 +490,12 @@ def translate(zin: zipfile.ZipFile, target: Path) -> list[str]:
     """write the bambu-style project to target; returns notes on what didn't come across"""
     names = set(zin.namelist())
     config = read_config(zin.read(CONFIG).decode("utf-8", "replace"))
-    tower = _wipe_tower(zin.read(WIPE_TOWER).decode("utf-8", "replace")) if WIPE_TOWER in names else None
-    settings = project_settings(config, tower)
     objects = model_config(zin.read(MODEL_CONFIG).decode("utf-8", "replace")) if MODEL_CONFIG in names else {}
-    model, model_settings, _ = _rebuild_model(zin.read(MAIN_MODEL), objects)
+    beds = Beds(split(config.get("bed_shape", "")))
+    model, model_settings, plate_of = _rebuild_model(zin.read(MAIN_MODEL), objects, beds)
+    towers = _wipe_towers(zin.read(WIPE_TOWER).decode("utf-8", "replace")) if WIPE_TOWER in names else {}
+    default = towers.get(0) or (config.get("wipe_tower_x"), config.get("wipe_tower_y"))
+    settings = project_settings(config, [towers.get(bed, default) for bed in sorted(plate_of)] or [default])
     notes = []
     if LAYERS in names or LAYER_RANGES in names:
         notes.append("the project's own layer heights per object weren't carried over")
@@ -408,7 +507,7 @@ def translate(zin: zipfile.ZipFile, target: Path) -> list[str]:
         out.writestr("Metadata/project_settings.config", json.dumps(settings, indent=4))
         out.writestr("Metadata/model_settings.config", model_settings)
         if CUSTOM_GCODE in names:
-            xml = _custom_gcode(zin.read(CUSTOM_GCODE).decode("utf-8", "replace"))
+            xml = _custom_gcode(zin.read(CUSTOM_GCODE).decode("utf-8", "replace"), plate_of)
             if xml:
                 out.writestr("Metadata/custom_gcode_per_layer.xml", xml)
         if THUMBNAIL in names:
