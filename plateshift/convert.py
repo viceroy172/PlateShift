@@ -96,6 +96,10 @@ _PLAIN_WORDS = {"basic"}  # preset-name words that mean "the ordinary one"
 PLATE_GAP = 1 / 5  # space between plates, fraction of bed size
 STANDARD_VARIANT = "Direct Drive Standard"
 PER_PLATE = frozenset({"wipe_tower_x", "wipe_tower_y"})
+# which of the source printer's nozzles a filament may use (a bit per nozzle: 3 on a
+# two-nozzle H2C means nozzles 1 and 2). on a creator 5 pro that keeps the filament off
+# toolheads 3 and 4 and the slicer refuses the file. only the target's presets say
+NOZZLE_BOUND = frozenset({"filament_printable"})
 PROJECT_KEYS = frozenset({"version", "from", "curr_bed_type", "filament_map_mode"})
 
 
@@ -698,6 +702,8 @@ def _filament_lists(out: dict, src: dict, chosen: list[dict], reps: list[int]) -
         for fs, r in zip(settings, reps, strict=True):
             if key in fs:
                 values.append(_first(fs[key]))
+            elif key in NOZZLE_BOUND:   # the target's own default: any nozzle
+                values.append(str((1 << max(len(_as_list(out.get("nozzle_diameter"))), 1)) - 1))
             else:
                 fallback = src.get(key)
                 values.append(fallback[r] if isinstance(fallback, list) and r < len(fallback)
@@ -733,6 +739,9 @@ def _tidy_leftovers(out: dict, src: dict, covered: set, n_src: int, reps: list[i
     variants = len(src.get("filament_extruder_variant") or [])
     for key, value in src.items():
         if key in covered or key in PER_PLATE:
+            continue
+        if key in NOZZLE_BOUND:
+            out.pop(key, None)
             continue
         if not isinstance(value, list):
             if key not in PROJECT_KEYS:

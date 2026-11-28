@@ -264,6 +264,20 @@ class ConvertTests(unittest.TestCase):
         self.assertNotIn("ironing_angle", s)
         self.assertEqual(s["wall_loops"], "3")  # design choices still kept
 
+    def test_nozzles_a_filament_may_use_come_from_the_target(self):
+        # an H2C project says 3 (its two nozzles): on a four toolhead printer that kept
+        # the filament off toolheads 3 and 4 and the slice was refused
+        n = len(bambu_settings()["filament_colour"])
+        _, _, s = self.convert(bambu_settings(filament_printable=["3"] * n))
+        self.assertNotIn("filament_printable", s)
+        # a preset that limits itself (flashforge's elastic: toolheads 1 and 2) keeps that,
+        # the others may use any of the four
+        out = {"nozzle_diameter": ["0.4"] * 4}
+        _filament_lists(out, {"filament_printable": ["3"] * 4},
+                        [{"name": "tpu", "filament_printable": ["3"]}, {"name": "a"}, {"name": "b"}, {"name": "c"}],
+                        [0, 1, 2, 3])
+        self.assertEqual(out["filament_printable"], ["3", "15", "15", "15"])
+
     def test_toolhead_colours_can_be_changed(self):
         report, _, s = self.convert(colours={1: "#2e7d32", 3: "A81608"})
         self.assertEqual(s["filament_colour"], ["#2E7D32", "#C0C0C0", "#A81608", "#FFFFFF"])
