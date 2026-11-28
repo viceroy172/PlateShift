@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import fit, heights, paint
+from . import fit, heights, paint, prusa
 from .printers import Target
 from .profiles import ProfileLibrary, settings_only
 
@@ -480,6 +480,17 @@ def _open(source: Path) -> zipfile.ZipFile:
         if info.file_size > MAX_ENTRY_BYTES or total > MAX_TOTAL_BYTES:
             zin.close()
             raise ConversionError(f"{source.name} unpacks to an implausible size; not converting it.")
+    if prusa.is_prusa(zin.namelist()):
+        # a prusaslicer project (printables): read the bambu-style copy of it instead
+        try:
+            path, notes = prusa.translated(source, zin)
+        except (OSError, ValueError, KeyError, ET.ParseError, zipfile.BadZipFile) as exc:
+            raise ConversionError(f"{source.name} is a PrusaSlicer project PlateShift couldn't read ({exc}).") \
+                from None
+        finally:
+            zin.close()
+        zin = zipfile.ZipFile(path)
+        zin.plateshift_notes = notes
     return zin
 
 
@@ -1626,6 +1637,7 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
                 f"{target.toolheads}. Choose which toolhead each colour goes to.")
 
         job = _Conversion(zin, source, output, target, lib)
+        job.report.warnings.extend(getattr(zin, "plateshift_notes", []))
         plate_of, plate_count = _plate_of_instances(job.model_settings)
         keep = _kept_plates(plates, plate_count)
         settings = _rewrite_settings(src, lib, target, overrides or {}, plan, job.report, colours,

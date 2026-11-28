@@ -57,7 +57,8 @@ def _parse_merge(text: str) -> dict[int, int]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="plateshift",
-                                     description="Convert Bambu Studio / MakerWorld 3MF projects for other printers, offline.")
+                                     description="Convert Bambu Studio, MakerWorld, PrusaSlicer and Printables "
+                                                 "3MF projects for other printers, offline.")
     parser.add_argument("--version", action="version", version=f"PlateShift {__version__} {REPO_URL}")
     sub = parser.add_subparsers(dest="command", required=True)
 
