@@ -18,7 +18,7 @@ from plateshift import paint  # noqa: E402
 from plateshift.convert import (ConversionError, _clear_prime_towers, _depth_for_height,  # noqa: E402
                                 _drop_gcode_rels, _filament_lists, _overlaps, _plate_centre, _plate_columns,
                                 _tower_size, analyse, choose_filament, process_choices,
-                                convert, lead_colour, unique_output)
+                                convert, lead_colour, swap_layout, unique_output)
 from plateshift.printers import BY_KEY, Target  # noqa: E402
 from plateshift.profiles import ProfileLibrary, locate  # noqa: E402
 
@@ -199,6 +199,47 @@ class ConvertTests(unittest.TestCase):
         convert(src, self.tmp / "layers-out.3mf", TARGET, self.lib)
         xml = read(self.tmp / "layers-out.3mf", "Metadata/custom_gcode_per_layer.xml")
         self.assertEqual(re.findall(r'extruder="(\d+)"', xml), [str(plan.merge[5]), str(plan.merge[2])])
+
+    def layered_project(self):
+        colours = ["#000000", "#101010", "#FFFFFF", "#F0F0F0", "#FF0000", "#00AA00"]
+        settings = bambu_settings(filament_type=["PLA"] * 6, filament_colour=colours,
+                                  filament_settings_id=["Bambu PLA Basic @BBL X1C"] * 6)
+        src = write_project(self.tmp / "layers.3mf", settings, [[(128, 128)]])
+        changes = ('<?xml version="1.0" encoding="utf-8"?>\n<custom_gcodes_per_layer>\n<plate>\n'
+                   '<plate_info id="1"/>\n'
+                   '<layer top_z="4" type="2" extruder="6" color="#00AA00" extra="" gcode="tool_change"/>\n'
+                   '<layer top_z="8" type="2" extruder="3" color="#FFFFFF" extra="" gcode="tool_change"/>\n'
+                   '<mode value="MultiAsSingle"/>\n</plate>\n</custom_gcodes_per_layer>\n')
+        with zipfile.ZipFile(src, "a") as z:
+            z.writestr("Metadata/custom_gcode_per_layer.xml", changes)
+        return src
+
+    def test_pause_to_swap_on_a_one_filament_printer(self):
+        single = Target("s", "Single", "Testvendor", MACHINE, "0.20mm Standard @T", 1, "S")
+        src = self.layered_project()
+        plan = analyse(src, single, self.lib)
+        self.assertIsNone(plan.swap_merge)
+        self.assertEqual(swap_layout(src, single, plan), [1] * 6)
+        report = convert(src, self.tmp / "swap.3mf", single, self.lib, plan=plan, pause_swaps=True)
+        self.assertEqual([(p.old, p.new) for p in report.pauses], [(1, 6), (6, 3)])
+        xml = read(self.tmp / "swap.3mf", "Metadata/custom_gcode_per_layer.xml")
+        pauses = re.findall(r'<layer top_z="([\d.]+)" type="1"[^>]*extra="([^"]*)"', xml)
+        self.assertEqual(len(pauses), 2)
+        # the pause shares the layer the colour change lands on (layers 0.2 apart from 0.2)
+        self.assertEqual([float(z) for z, _ in pauses], [4.0, 8.0])
+        self.assertIn("#00AA00", pauses[0][1])
+        self.assertNotIn("one filament", " ".join(report.warnings))
+        self.assertTrue(any(l.startswith("Pause at 4 mm: put colour 6") for l in report.swap_lines()))
+        # without asking, nothing pauses and everything is one filament
+        plain = convert(src, self.tmp / "plain.3mf", single, self.lib, plan=plan)
+        self.assertEqual(plain.pauses, [])
+        self.assertNotIn('type="1"', read(self.tmp / "plain.3mf", "Metadata/custom_gcode_per_layer.xml"))
+        self.assertIn("one filament", " ".join(plain.warnings))
+
+    def test_no_swap_layout_when_colours_print_side_by_side(self):
+        src = self.six_colour_project()   # six painted cubes next to each other
+        single = Target("s", "Single", "Testvendor", MACHINE, "0.20mm Standard @T", 1, "S")
+        self.assertIsNone(swap_layout(src, single, analyse(src, single, self.lib)))
 
     def test_single_head_printer_gets_one_filament(self):
         single = Target("s", "Single", "Testvendor", MACHINE, "0.20mm Standard @T", 1, "S")

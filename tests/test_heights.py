@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+import random
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from plateshift import heights, paint  # noqa: E402
+from plateshift.heights import Pause, Span  # noqa: E402
+
+CUBE = ('<object id="{id}" type="model"><mesh><vertices>'
+        '<vertex x="0" y="0" z="{lo}"/><vertex x="10" y="0" z="{lo}"/><vertex x="0" y="10" z="{lo}"/>'
+        '<vertex x="0" y="0" z="{hi}"/></vertices><triangles>'
+        '<triangle v1="0" v2="1" v3="2"{paint}/><triangle v1="0" v2="1" v3="3"{paint}/>'
+        '</triangles></mesh></object>')
+
+
+def model(objects: str, items: str) -> str:
+    return f'<model><resources>{objects}</resources><build>{items}</build></model>'
+
+
+class SpanTests(unittest.TestCase):
+    def test_painted_and_unpainted_heights_dropped_to_the_bed(self):
+        # object 1 sits 5 mm up (dropped to the bed); its top triangle is painted filament 3
+        objects = (CUBE.format(id=1, lo=0, hi=10, paint="")
+                   .replace('v3="3"/>', f'v3="3" paint_color="{paint.encode(3)}"/>'))
+        xml = model(objects, '<item objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 5"/>')
+        found = heights.spans({"3D/3dmodel.model": xml}, "3D/3dmodel.model",
+                              '<config><object id="1"><metadata key="extruder" value="2"/></object></config>', {})
+        self.assertEqual(found[0][2], Span(0, 0))       # the flat bottom: unpainted, the object's filament
+        self.assertEqual(found[0][3], Span(0, 10))
+
+    def test_layer_changes_snap_to_the_real_layers(self):
+        xml = model(CUBE.format(id=1, lo=0, hi=3, paint=""), '<item objectid="1"/>')
+        events = {0: [{"top_z": "1.36", "type": "2", "extruder": "7"},
+                      {"top_z": "1.44", "type": "2", "extruder": "2"}]}
+        found = heights.spans({"m": xml}, "m", None, {}, events, layer_height=0.08, first_layer=0.2)
+        # layers are 0.2, 0.28 ... 1.32, 1.40, 1.48: the change at 1.36 lands on 1.40
+        self.assertAlmostEqual(found[0][1].high, 1.32)
+        self.assertAlmostEqual(found[0][7].low, 1.32)
+        self.assertAlmostEqual(found[0][7].high, 1.40)
+        self.assertAlmostEqual(found[0][2].low, 1.40)
+        self.assertAlmostEqual(found[0][2].high, 3)
+
+    def test_modifiers_and_unprintable_items_dont_count(self):
+        settings = ('<config><object id="1"><part id="2" subtype="modifier_part">'
+                    '<metadata key="extruder" value="4"/></part></object></config>')
+        main = model('<object id="1"><components><component objectid="2"/></components></object>',
+                     '<item objectid="1"/><item objectid="1" printable="0"/>')
+        part = model(CUBE.format(id=2, lo=0, hi=5, paint=""), "")
+        found = heights.spans({"m": main + part}, "m", settings, {})
+        self.assertNotIn(4, found.get(0, {}))
+
+
+class PlanTests(unittest.TestCase):
+    spans = {0: {1: Span(0, 2), 2: Span(2, 4), 3: Span(0, 4), 4: Span(4, 6)}}
+
+    def test_swap_layout_shares_toolheads_where_heights_never_meet(self):
+        self.assertEqual(heights.swap_merge(self.spans, [1, 2, 3, 4], 2), {1: 1, 3: 2, 2: 1, 4: 1})
+        self.assertIsNone(heights.swap_merge(self.spans, [1, 2, 3, 4], 1))
+
+    def test_only_alike_filaments_share(self):
+        self.assertIsNone(heights.swap_merge(self.spans, [1, 2, 3, 4], 2, lambda a, b: False))
+
+    def test_other_plates_count_too(self):
+        spans = {0: {1: Span(0, 2), 2: Span(2, 4)}, 1: {1: Span(0, 4), 2: Span(0, 4)}}
+        self.assertIsNone(heights.swap_merge(spans, [1, 2], 1))
+
+    def test_pause_on_the_first_free_layer(self):
+        found = heights.pauses(self.spans, {1: 1, 2: 1, 3: 2, 4: 1}, first=0.2, height=0.2)
+        # layer 2.2 is the first whose middle (2.1) is above filament 1's top
+        self.assertEqual([(p.z, p.toolhead, p.old, p.new) for p in found], [(2.2, 1, 1, 2), (4.2, 1, 2, 4)])
+
+    def test_no_pause_where_colours_overlap(self):
+        # 3 prints the whole height beside 1 and 2, so that toolhead just merges them
+        self.assertEqual(heights.pauses(self.spans, {1: 1, 2: 1, 3: 1, 4: 2}, 0.2, 0.2), [])
+        found = heights.pauses({0: {1: Span(0, 3), 2: Span(2, 4)}}, {1: 1, 2: 1}, 0.2, 0.2)
+        self.assertEqual(found, [])
+
+    def test_first_loaded(self):
+        spans = {0: {1: Span(0, 2), 2: Span(2, 4)}, 1: {2: Span(0, 1)}}
+        self.assertEqual(heights.first_loaded(spans, {1: 1, 2: 1}), {(0, 1): 1, (1, 1): 2})
+
+
+class WriteTests(unittest.TestCase):
+    def test_new_file_and_merged_pauses(self):
+        found = [Pause(0, 2.2, 1, 1, 2), Pause(0, 2.2, 2, 3, 4)]
+        xml = heights.add_pauses(None, found, "M25", lambda p: f"swap {p.toolhead}")
+        self.assertEqual(xml.count('type="1"'), 1)
+        self.assertIn('top_z="2.2" type="1" extruder="1" color="" extra="swap 1; swap 2" gcode="M25"', xml)
+        self.assertIn('<mode value="MultiAsSingle"/>', xml)
+        self.assertIn('<plate_info id="1"/>', xml)
+
+    def test_existing_events_kept_in_height_order(self):
+        old = ('<?xml version="1.0" encoding="utf-8"?>\n<custom_gcodes_per_layer>\n<plate>\n'
+               '<plate_info id="2"/>\n<layer top_z="5" type="2" extruder="2" color="" extra="" gcode="tool_change"/>\n'
+               '<mode value="MultiExtruder"/>\n</plate>\n</custom_gcodes_per_layer>\n')
+        xml = heights.add_pauses(old, [Pause(1, 1.4, 1, 1, 3)], "PAUSE", lambda p: 'a "quote" & <b>')
+        self.assertLess(xml.index('top_z="1.4"'), xml.index('top_z="5"'))
+        self.assertIn("MultiExtruder", xml)
+        self.assertIn("extra=\"a &quot;quote&quot; &amp; &lt;b&gt;\"", xml)
+        self.assertEqual(heights.layer_events(xml)[1][0]["gcode"], "PAUSE")
+
+
+class PaintStatesTests(unittest.TestCase):
+    def test_fast_reader_agrees_with_the_decoder(self):
+        rng = random.Random(4)
+
+        def tree(depth=0):
+            if depth > 5 or rng.random() < 0.35:
+                return rng.choice([0, 1, 2, 3, 4, 7, 15, 16, 30])
+            split = rng.randint(1, 3)
+            return (split, rng.randint(0, 3), [tree(depth + 1) for _ in range(split + 1)])
+        for _ in range(3000):
+            t = tree()
+            self.assertEqual(paint.states_of(paint.encode(t)), frozenset(paint.states(t)))
+
+    def test_crafted_nesting_is_refused(self):
+        with self.assertRaises(ValueError):
+            paint.states_of("F" * 3000)
+
+
+if __name__ == "__main__":
+    unittest.main()

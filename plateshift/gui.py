@@ -22,7 +22,7 @@ from .icon_data import ICONS
 from .preview import plate_pictures
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
 from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, plate_names,
-                      plate_output, process_choices, suggest, unique_output)
+                      plate_output, process_choices, suggest, swap_layout, unique_output)
 from .printers import TARGETS
 from .profiles import ProfileLibrary, locate, user_preset_dirs
 from .slicers import CAN_TEST, Slicer, find_slicers, open_in, test_slicer
@@ -537,16 +537,63 @@ class App:
         self.preset_types = {p["name"]: _material(p) for p in plan.candidates}
         self.refresh_heads()
 
+        self.pause_swap = tk.BooleanVar(value=False)
+        self.swap_frame = ttk.Frame(self.plan_frame)
+        self.swap_frame.pack(fill="x")
+        self.check_swaps(source, target, plan)
+
         buttons = ttk.Frame(self.plan_frame, padding=(0, 6, 0, 0))
         buttons.pack(fill="x")
         ttk.Button(buttons, text="Convert", command=self.convert_plan).pack(side="right")
         ttk.Button(buttons, text="Cancel", command=self.close_plan).pack(side="right", padx=6)
         note = target.note or ("Colours sharing a toolhead print in that toolhead's filament."
                                if target.toolheads > 1 else "")
-        ttk.Label(buttons, text=note, foreground=MUTED, wraplength=520).pack(side="left")
+        self.plan_note = ttk.Label(buttons, text=note, foreground=MUTED, wraplength=520)
+        self.plan_note.pack(side="left")
         check = (f"Check the {target.slot_word.lower()}s and their filaments, then Convert."
                  if target.toolheads > 1 else "Check the filament, then Convert.")
         self.status.configure(text=check, fg=MUTED, font=ui_font(9))
+
+    def check_swaps(self, source: Path, target, plan):
+        """in the background: can every colour be kept by pausing to swap spools?
+        if so, offer it (off by default; it needs someone at the printer)"""
+        used = sum(1 for f in plan.filaments if f.used)
+        if used <= target.toolheads:
+            return
+
+        def work():
+            layout = swap_layout(source, target, plan)
+            if layout:
+                self.later(lambda: self.offer_swaps(plan, layout, used))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def offer_swaps(self, plan, layout: list[int], used: int):
+        if getattr(self, "plan", None) is not plan or not self.swap_frame.winfo_exists():
+            return  # another file or printer since
+        word = self.plan_target.slot_word.lower()
+
+        plain_note = self.plan_note.cget("text")
+
+        def toggled():
+            if self.pause_swap.get():
+                self.merge_before_swap = self.current_merge()
+                chosen = layout
+                self.plan_note.configure(text=f"Colours sharing a {word} are swapped at a pause where "
+                                              "they never print at the same height.")
+            else:
+                chosen = getattr(self, "merge_before_swap", None) or plan.merge
+                self.plan_note.configure(text=plain_note)
+            for var, head in zip(self.merge_vars, chosen):
+                var.set(str(head))
+
+        ttk.Checkbutton(self.swap_frame, variable=self.pause_swap, command=toggled,
+                        text=f"Pause to swap filament instead of merging colours (keeps all {used} colours)"
+                        ).pack(anchor="w", pady=(6, 0))
+        ttk.Label(self.swap_frame, foreground=MUTED, wraplength=760, justify="left",
+                  text=f"Some colours never print at the same height, so they can share a {word}: the "
+                       f"print pauses where the next colour starts, you change the spool and carry on."
+                  ).pack(anchor="w", padx=(22, 0))
 
     def show_thumbnail(self, box, source: Path, pictures):
         """the plate picture the project carries, so you can see it's the right file"""
@@ -1434,10 +1481,12 @@ class App:
             output = self.choose_output(default_output(source, target))
             if output is None:
                 return  # cancelled; the panel stays open
+        pause_swaps = self.pause_swap.get()
         self.close_plan()
         self.run([source], plan=plan, merge=merge, overrides=overrides, colours=colours,
                  target=target, outputs={source: output} if output else None,
-                 plates=None if len(plates) == len(self.plate_vars) and not split else plates, split=split)
+                 plates=None if len(plates) == len(self.plate_vars) and not split else plates, split=split,
+                 pause_swaps=pause_swaps)
 
     def choose_output(self, output: Path) -> Path | None:
         """ask before replacing a file that's already there"""
@@ -1455,7 +1504,8 @@ class App:
     # --- converting -------------------------------------------------------
 
     def run(self, files: list[Path], plan=None, merge=None, overrides=None, colours=None, target=None,
-            outputs: dict[Path, Path] | None = None, plates: list[int] | None = None, split: bool = False):
+            outputs: dict[Path, Path] | None = None, plates: list[int] | None = None, split: bool = False,
+            pause_swaps: bool = False):
         # plates: the ones to keep (all when None); split: a file for each of them
         # a plan is only valid for the printer it was made for
         target = target or self.target()
@@ -1494,7 +1544,7 @@ class App:
                             report = convert(source, output, target, lib, overrides or {},
                                              merge=merge, plan=plan if len(files) == 1 else None,
                                              colours=colours, process=process, keep_design=keep_design,
-                                             plates=chosen, prices=prices)
+                                             plates=chosen, prices=prices, pause_swaps=pause_swaps)
                         except Exception as exc:  # one bad file mustn't stop the rest
                             failed.append(source)
                             self.results.append({"name": source.name, "error": _explain(exc)})
@@ -1504,7 +1554,8 @@ class App:
                             self.later(lambda n=step: self.progress.configure(value=n))
                             break  # the same problem would stop every plate
                         converted.append(report.output)
-                        summary = {"name": report.output.name, "warnings": list(report.warnings)}
+                        summary = {"name": report.output.name, "warnings": list(report.warnings),
+                                   "swaps": report.swap_lines()}
                         summary["output"] = report.output
                         summary["target"] = target
                         self.results.append(summary)
@@ -1642,6 +1693,11 @@ class App:
                               "set one with the ⚙ beside it", WARN_COLOUR))
         else:
             lines.append(("Converted (not test sliced)", MUTED))
+        swaps = item.get("swaps", [])
+        for line in swaps[:4]:
+            lines.append((line, "#1f2328"))
+        if len(swaps) > 4:
+            lines.append((f"and {len(swaps) - 4} more spool changes in the log", MUTED))
         for warning in item.get("warnings", [])[:3]:
             lines.append((f"⚠ {warning}", WARN_COLOUR))
         extra = len(item.get("warnings", [])) - 3

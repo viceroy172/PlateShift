@@ -183,6 +183,21 @@ class Report:
     # than the one it's shown with, when spools are swapped
     loads: list[tuple[int, int, int]] = field(default_factory=list)
     plates_out: int = 1   # plates in the converted file
+    names: dict[int, str] = field(default_factory=dict)   # source filament -> short name, for swaps
+
+    def swap_lines(self) -> list[str]:
+        """when to load which spool, for colours that share a toolhead by swapping"""
+        def colour(f: int) -> str:
+            return f"colour {f} ({self.names[f]})" if self.names.get(f) else f"colour {f}"
+        word = self.slot_word.lower()
+        out = []
+        for plate, slot, f in self.loads:
+            when = f"Before plate {plate + 1}" if self.plates_out > 1 else "Before printing"
+            out.append(f"{when}: put {colour(f)} in {word} {slot}")
+        for p in self.pauses:
+            where = f" on plate {p.plate + 1}" if self.plates_out > 1 else ""
+            out.append(f"Pause at {p.z:g} mm{where}: put {colour(p.new)} in {word} {p.toolhead}")
+        return out
 
     def lines(self) -> list[str]:
         out = [f"{self.source.name} -> {self.output.name}",
@@ -198,12 +213,7 @@ class Report:
             else:
                 src = f"{s.source} ({s.source_type})"
             out.append(f"  {self.slot_word} {s.slot} {s.colour}: {src} -> {s.target}{extra}")
-        for plate, slot, f in self.loads:
-            when = f"Before plate {plate + 1}" if self.plates_out > 1 else "Before printing"
-            out.append(f"  {when}: put colour {f} in {self.slot_word.lower()} {slot}")
-        for p in self.pauses:
-            where = f" on plate {p.plate + 1}" if self.plates_out > 1 else ""
-            out.append(f"  Pause at {p.z:g} mm{where}: put colour {p.new} in {self.slot_word.lower()} {p.toolhead}")
+        out.extend(f"  {line}" for line in self.swap_lines())
         if self.repainted:
             out.append(f"  Repainted {self.repainted} triangles for the merged colours")
         if self.moved_objects:
@@ -1255,6 +1265,8 @@ class _Conversion:
         spans = _spans(self.models, self.model_settings, plate_of, events, settings)
         found = heights.pauses(spans, toolhead_of, first, height)
         self.report.pauses = found
+        self.report.names = {f.index: f"{(f.name or '').split('@')[0].strip()} {_plain_colour(f.colour)}".strip()
+                             for f in plan.filaments}
         # a toolhead is shown in its lead colour; say when a plate starts with another
         lead = {h: _lead(_group(plan, plan.merge, h)).index for h in set(plan.merge)}
         shared = {h for h in set(plan.merge) if len(_group(plan, plan.merge, h)) > 1}
