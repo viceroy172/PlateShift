@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import random
 import sys
 import unittest
@@ -92,6 +93,21 @@ class WriteTests(unittest.TestCase):
         self.assertIn('top_z="2.2" type="1" extruder="1" color="" extra="swap 1; swap 2" gcode="M25"', xml)
         self.assertIn('<mode value="MultiAsSingle"/>', xml)
         self.assertIn('<plate_info id="1"/>', xml)
+
+    def test_pause_parks_over_the_tower(self):
+        # after resuming, the printer goes back to where it paused: over the tower,
+        # the fresh filament oozes there and not on the print
+        found = [Pause(0, 2.05, 1, 1, 5), Pause(1, 3.0, 1, 1, 2)]
+        xml = heights.add_pauses(None, found, "M25", lambda p: f"swap {p.toolhead}", {0: (25, 229.8)})
+        events = heights.layer_events(xml)
+        custom, plain = events[0][0], events[1][0]
+        self.assertEqual(custom["type"], "4")
+        self.assertEqual(html.unescape(custom["extra"]).splitlines(),
+                         ["; PlateShift: swap 1", "G1 Z3.050 F600", "G1 X25.000 Y229.800 F12000", "M25",
+                          "M83", "G1 E-1 F1800"])
+        self.assertEqual(plain["type"], "1")   # no tower on that plate
+        no_retract = heights.add_pauses(None, found[:1], "M25", lambda p: "x", {0: (1, 2)}, retract=0)
+        self.assertNotIn("E-", heights.layer_events(no_retract)[0][0]["extra"])
 
     def test_existing_events_kept_in_height_order(self):
         old = ('<?xml version="1.0" encoding="utf-8"?>\n<custom_gcodes_per_layer>\n<plate>\n'

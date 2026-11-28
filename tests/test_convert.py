@@ -17,7 +17,7 @@ from make_project import bambu_settings, write_project  # noqa: E402
 from plateshift import paint  # noqa: E402
 from plateshift.convert import (ConversionError, _clear_prime_towers, _depth_for_height,  # noqa: E402
                                 _drop_gcode_rels, _filament_lists, _overlaps, _plate_centre, _plate_columns,
-                                _tower_size, analyse, choose_filament, process_choices,
+                                _tower_parks, _tower_size, analyse, choose_filament, process_choices,
                                 convert, lead_colour, swap_layout, unique_output)
 from plateshift.printers import BY_KEY, Target  # noqa: E402
 from plateshift.profiles import ProfileLibrary, locate  # noqa: E402
@@ -709,6 +709,12 @@ class PrimeTowerTests(unittest.TestCase):
         self.assertEqual(_depth_for_height(0), 0)
         self.assertAlmostEqual(_depth_for_height(175), 30)
         self.assertEqual(_depth_for_height(500), 60)
+
+    def test_pauses_park_over_each_plates_tower(self):
+        settings = dict(self.TOWER, wipe_tower_x=["15", "200"], wipe_tower_y=["219.8"], prime_tower_width="35")
+        self.assertEqual(_tower_parks(settings, 2, 4), {0: (25, 229.8), 1: (210, 229.8)})
+        self.assertEqual(_tower_parks(settings, 2, 1), {})   # one filament, no tower
+        self.assertEqual(_tower_parks(dict(settings, enable_prime_tower="0"), 2, 4), {})
 
     def test_tower_on_an_object_moves_to_a_clear_spot(self):
         settings = dict(self.TOWER, wipe_tower_x=["100"], wipe_tower_y=["100"])

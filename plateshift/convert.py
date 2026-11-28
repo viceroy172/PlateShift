@@ -958,6 +958,20 @@ def _move_prime_towers(settings: dict, old_box, new_box) -> None:
 
 
 TOWER_GAP = 5.0
+TOWER_PARK_INSET = 10.0   # how far inside the tower's corner a pause parks
+
+
+def _tower_parks(settings: dict, plate_count: int, filaments: int) -> dict[int, tuple[float, float]]:
+    """plate -> a spot over its prime tower, for pauses to park at. none without a tower
+    (one toolhead printers just use the plain pause; the K1 Max one is clean)"""
+    if not _has_prime_tower(settings, filaments):
+        return {}
+    xs, ys = _as_list(settings.get("wipe_tower_x")), _as_list(settings.get("wipe_tower_y"))
+    if not xs or not ys:
+        return {}
+    inset = min(TOWER_PARK_INSET, _as_float(settings.get("prime_tower_width"), 35.0) / 2)
+    return {plate: (_as_float(xs[min(plate, len(xs) - 1)]) + inset,
+                    _as_float(ys[min(plate, len(ys) - 1)]) + inset) for plate in range(plate_count)}
 
 
 def _has_prime_tower(settings: dict, filaments: int) -> bool:
@@ -1274,7 +1288,8 @@ class _Conversion:
                                    if h in shared and f != lead.get(h))
         return found
 
-    def write_pauses(self, found: list, plan: Plan, settings: dict) -> None:
+    def write_pauses(self, found: list, plan: Plan, settings: dict,
+                     park: dict[int, tuple[float, float]] | None = None) -> None:
         names = {f.index: f for f in plan.filaments}
 
         def message(p) -> str:
@@ -1283,7 +1298,9 @@ class _Conversion:
             return f"Swap {self.report.slot_word.lower()} {p.toolhead} to {what}"
 
         xml = self.current(CUSTOM_GCODE) if CUSTOM_GCODE in self.entries else None
-        text = heights.add_pauses(xml, found, str(_first(settings.get("machine_pause_gcode")) or ""), message)
+        relative = str(_first(settings.get("use_relative_e_distances")) or "1") not in ("0", "false")
+        text = heights.add_pauses(xml, found, str(_first(settings.get("machine_pause_gcode")) or ""), message,
+                                  park, retract=1.0 if relative else 0.0)
         self.replacements[CUSTOM_GCODE] = text.encode("utf-8")
 
     def choose_plates(self, keep: list[int], plate_of: dict, plate_count: int, box):
@@ -1616,11 +1633,11 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         if target.toolheads == 1 and len(plan.filaments) > 1 and not found and not job.report.loads:
             job.report.warnings.append("all colours print in one filament on this printer")
         job.recolour(plan)
-        if found:
-            job.write_pauses(found, plan, settings)
         job.relocate(settings, old_box, new_box, plate_of, plate_count)
         _fit_prime_towers(settings, new_box, plate_count, max(plan.merge))
         job.clear_prime_towers(settings, new_box, plate_of, plate_count, max(plan.merge))
+        if found:   # after the towers have settled, the pauses park over them
+            job.write_pauses(found, plan, settings, _tower_parks(settings, plate_count, max(plan.merge)))
         job.relabel(src, settings)
         job.check_fit(settings, new_box, plate_of, plate_count)
         job.drop_gcode()

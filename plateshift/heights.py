@@ -3,7 +3,8 @@
 same height can share a toolhead, with a pause to swap the spool between them.
 
 the pauses go in the project's list of per-layer events (custom_gcode_per_layer.xml),
-and the slicer puts the printer's own pause command there (M25, PAUSE...)"""
+and the slicer puts the printer's own pause command there (M25, PAUSE...). on printers
+with a prime tower the pause parks over the tower first, see park_gcode"""
 
 from __future__ import annotations
 
@@ -300,10 +301,28 @@ def first_loaded(plate_spans: dict[int, dict[int, Span]], toolhead_of: dict[int,
 
 # --- writing -----------------------------------------------------------
 
+def park_gcode(z: float, where: tuple[float, float], pause_gcode: str, note: str,
+               retract: float = 1.0) -> str:
+    """the pause as our own g-code: lift, move over the prime tower, pause, and pull the
+    fresh filament back after resuming. the printer goes back to where it paused, and
+    with a toolhead that has just been loaded that means an ooze blob. over the tower
+    it doesn't matter, the print never sees it.
+    z is absolute (G91 would muddle the extrusion mode on some firmware)"""
+    lines = [f"; PlateShift: {line.strip()}" for line in note.split(";") if line.strip()]
+    lines += [f"G1 Z{z + 1:.3f} F600", f"G1 X{where[0]:.3f} Y{where[1]:.3f} F12000",
+              *pause_gcode.strip().splitlines()]
+    if retract:
+        lines += ["M83", f"G1 E-{retract:g} F1800"]
+    return "\n".join(lines)
+
+
 def add_pauses(xml: str | None, found: list[Pause], pause_gcode: str,
-               message) -> str:
+               message, park: dict[int, tuple[float, float]] | None = None,
+               retract: float = 1.0) -> str:
     """the per-layer events with the pauses added, kept in height order.
-    message(pause) -> the note shown with it"""
+    message(pause) -> the note shown with it. a plate in `park` (plate -> x, y over its
+    prime tower) gets a custom block that parks there instead of a plain pause; the
+    slicer reads custom g-code from `extra`"""
     def esc(text: str) -> str:
         return (text.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
                 .replace(">", "&gt;").replace("\n", "&#10;"))
@@ -324,6 +343,12 @@ def add_pauses(xml: str | None, found: list[Pause], pause_gcode: str,
         for (where, z), group in merged.items():
             if where == plate:
                 note = "; ".join(message(p) for p in group)
+                where_to = (park or {}).get(plate)
+                if where_to:
+                    code = park_gcode(z, where_to, pause_gcode, note, retract)
+                    events.append((z, f'<layer top_z="{z:g}" type="4" extruder="{group[0].toolhead}" '
+                                      f'color="" extra="{esc(code)}" gcode="{esc(code)}"/>'))
+                    continue
                 events.append((z, f'<layer top_z="{z:g}" type="1" extruder="{group[0].toolhead}" color="" '
                                   f'extra="{esc(note)}" gcode="{esc(pause_gcode)}"/>'))
         mode = re.search(r'<mode\s+value="(\w+)"\s*/>', body)
