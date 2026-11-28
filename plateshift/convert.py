@@ -1613,7 +1613,7 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
             _pick_plates(settings, keep)
         job.report.plates_out = plate_count
         found = job.plan_pauses(plan, settings, plate_of) if pause_swaps else []
-        if target.toolheads == 1 and len(plan.filaments) > 1 and not found:
+        if target.toolheads == 1 and len(plan.filaments) > 1 and not found and not job.report.loads:
             job.report.warnings.append("all colours print in one filament on this printer")
         job.recolour(plan)
         if found:

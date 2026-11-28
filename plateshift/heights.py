@@ -227,12 +227,16 @@ def swap_merge(plate_spans: dict[int, dict[int, Span]], used: list[int], toolhea
                alike=lambda a, b: True) -> dict[int, int] | None:
     """filament -> toolhead keeping every used filament, with filaments that never
     overlap in height sharing a toolhead; None if that needs more toolheads than
-    there are. lowest first, each onto the first toolhead it fits. alike(a, b):
-    whether two filaments can share a toolhead's settings (same material)"""
+    there are. lowest first; every toolhead gets a colour of its own before any is
+    shared, so there are as few pauses as can be. alike(a, b): whether two
+    filaments can share a toolhead's settings (same material)"""
     def start(f):
         return min((s[f].low for s in plate_spans.values() if f in s), default=0.0)
     heads: list[list[int]] = []
     for f in sorted(used, key=lambda f: (start(f), f)):
+        if len(heads) < toolheads:
+            heads.append([f])
+            continue
         for group in heads:
             if all(clear(f, g, plate_spans) and alike(f, g) for g in group):
                 group.append(f)
