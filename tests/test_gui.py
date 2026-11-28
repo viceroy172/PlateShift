@@ -56,6 +56,7 @@ class WindowTests(unittest.TestCase):
         self.app.library = lambda target: (target, lib)
 
     def tearDown(self):
+        self.root.update_idletasks()   # lets waiting popups centre themselves first
         for pending in self.root.tk.call("after", "info"):
             self.root.after_cancel(pending)
         self.root.destroy()
@@ -210,6 +211,16 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(revealed, [])
             self.gui.messagebox.askokcancel = lambda *a, **k: True
             app.report_problem()
+            self.root.update()   # its "saved" line reaches the log
+            # again with nothing new: no second zip, browser only if asked
+            asked = []
+            real_yesno = self.gui.messagebox.askyesno
+            self.gui.messagebox.askyesno = lambda *a, **k: asked.append(a) or False
+            try:
+                app.report_problem()
+            finally:
+                self.gui.messagebox.askyesno = real_yesno
+            self.assertEqual((len(asked), len(revealed), len(opened)), (1, 1, 1))
         finally:
             self.gui.webbrowser.open, self.gui.reveal, self.gui.messagebox.askokcancel = saved
         self.assertEqual(len(revealed), 1)
