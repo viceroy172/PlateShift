@@ -384,8 +384,14 @@ class App:
         slicer = self.chosen_slicer()
         if not (slicer and self.last_output and self.last_output.exists()):
             return False
+        key = (slicer.label, str(self.last_output))
+        running = getattr(self, "slicer_running", None)
+        if running and running[0] == key and running[1].poll() is None:
+            self.write(f"{self.last_output.name} is already open in {slicer.label}\n")
+            return True   # once is enough; the slicer is still up with it
         try:
-            open_in(slicer, self.last_output)
+            process = open_in(slicer, self.last_output)
+            self.slicer_running = (key, process) if process else None
         except OSError as exc:
             self.write(f"✗ Could not start {slicer.label}: {exc}\n", "fail")
             return False
@@ -1193,6 +1199,19 @@ class App:
     def report_problem(self):
         """zip the last run's files with the log, then open a new GitHub issue to attach it to"""
         files = [f for f in getattr(self, "last_run", []) if Path(f).is_file()]
+        log = self.log.get("1.0", "end")
+        # what the report is of: its own "saved" lines in the log don't count
+        what_for = (tuple(map(str, files)),
+                    tuple(l for l in log.splitlines() if l.strip() and not l.startswith("Problem report saved:")))
+        made = getattr(self, "last_report", None)
+        if made and made[0] == what_for and made[1].exists():
+            # nothing new since: one report is enough
+            if messagebox.askyesno("Report a problem",
+                                   f"You've already made a report for this: {made[1].name}\n\n"
+                                   "Show it again and open the GitHub issue page?", parent=self.root):
+                reveal(made[1])
+                webbrowser.open(made[2])
+            return
         what = (f"the {len(files)} project file{'s' if len(files) != 1 else ''} from the last conversion, "
                 if files else "")
         if not messagebox.askokcancel(
@@ -1206,13 +1225,15 @@ class App:
         try:
             # printer addresses and check codes stay private
             shared = {k: v for k, v in self.settings.items() if k != "printer_hosts"}
-            path = bugreport.make(folder, files, self.log.get("1.0", "end"), about, shared)
+            path = bugreport.make(folder, files, log, about, shared)
         except OSError as exc:
             messagebox.showerror("Report a problem", f"Couldn't make the zip: {exc}", parent=self.root)
             return
+        link = bugreport.issue_url("Problem: ", about)
+        self.last_report = (what_for, Path(path), link)
         self.write(f"Problem report saved: {path}\n")
         reveal(path)
-        webbrowser.open(bugreport.issue_url("Problem: ", about))
+        webbrowser.open(link)
 
     # --- adding printers ---------------------------------------------------
 

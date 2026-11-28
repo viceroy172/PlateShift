@@ -231,19 +231,21 @@ def test_slicer(slicers: dict[str, Slicer], target=None) -> Slicer | None:
     return None
 
 
-def open_in(slicer: Slicer, file: Path) -> None:
+def open_in(slicer: Slicer, file: Path) -> subprocess.Popen | None:
+    """start the slicer on the file. returns the process, so a second click can tell
+    it's still open (none on a mac, where the running copy is reused anyway)"""
     if sys.platform == "darwin" and slicer.app:
         # hands the file to the app like a double-click, reusing a running copy
         subprocess.Popen(["open", "-a", str(slicer.app), str(Path(file).resolve())],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return
+        return None
     flags = 0
     extra: dict = {}
     if sys.platform == "win32":
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         extra["start_new_session"] = True
-    subprocess.Popen(slicer.command(str(Path(file).resolve())), cwd=str(Path(file).parent),
+    return subprocess.Popen(slicer.command(str(Path(file).resolve())), cwd=str(Path(file).parent),
                      creationflags=flags, close_fds=True, env=outside_env(), **extra,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -271,10 +273,36 @@ def outside_env() -> dict[str, str] | None:
     return env
 
 
+def _select_in_explorer(file: Path) -> bool:
+    """the shell's own 'show in folder': it reuses an explorer window already open on
+    that folder, where explorer /select opens another one every time"""
+    import ctypes
+    from ctypes import wintypes
+    shell32, ole32 = ctypes.windll.shell32, ctypes.windll.ole32
+    ole32.CoInitialize(None)   # already done on this thread is fine too
+    shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+    shell32.ILCreateFromPathW.argtypes = [wintypes.LPCWSTR]
+    shell32.SHOpenFolderAndSelectItems.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p,
+                                                   wintypes.DWORD]
+    shell32.ILFree.argtypes = [ctypes.c_void_p]
+    pidl = shell32.ILCreateFromPathW(str(file))
+    if not pidl:
+        return False
+    try:
+        return shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0) == 0
+    finally:
+        shell32.ILFree(pidl)
+
+
 def show_in_folder(file: Path) -> bool:
-    file = Path(file)
+    file = Path(file).resolve()
     try:
         if sys.platform == "win32":
+            try:
+                if _select_in_explorer(file):
+                    return True
+            except (OSError, AttributeError):
+                pass
             subprocess.Popen(["explorer", "/select,", str(file)])
         elif sys.platform == "darwin":
             subprocess.Popen(["open", "-R", str(file)])
