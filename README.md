@@ -1,7 +1,7 @@
 # PlateShift
 
-Convert Bambu Studio and MakerWorld 3MF projects so they open ready to print on
-another printer, entirely on your own PC. PlateShift never uses the internet: it
+Convert 3MF projects from Bambu Studio and MakerWorld, or PrusaSlicer and Printables,
+so they open ready to print on another printer, entirely on your own PC. PlateShift never uses the internet: it
 reads the printer profiles your slicer already installed and rewrites the project
 file locally.
 
@@ -25,8 +25,10 @@ file locally.
   height carry over; speeds and accelerations come from your printer's own profile.
 - **Checked before you print.** An optional test slice proves the result slices and
   reports print time, filament weight and cost.
-- **Many printers.** Flashforge and Creality out of the box, and **Add printer…** for
-  anything else your slicers have profiles for.
+- **MakerWorld and Printables.** Bambu Studio projects and PrusaSlicer projects both
+  convert, painted colours, parts and colour changes by height included.
+- **Many printers.** Flashforge, Creality and the Snapmaker U1 out of the box, and
+  **Add printer…** for anything else your slicers have profiles for.
 
 | Pick a printer | Choose toolheads and filaments | Converted |
 |---|---|---|
@@ -51,6 +53,7 @@ many slots it has.
 | `k2`, `k2plus`, `k2pro`, `k2se` | Creality K2, K2 Plus, K2 Pro, K2 SE | 4 CFS slots, one nozzle | OrcaSlicer or Creality Print |
 | `sparkxi7` | Creality SparkX i7 | 4 slots, one nozzle | OrcaSlicer or Creality Print |
 | `sparkxi8` | Creality SparkX i8 | 4 slots, one nozzle | Creality Print |
+| `u1` | Snapmaker U1 | 4 toolheads | OrcaSlicer 2.5 or later |
 
 On one-colour printers every colour prints in the one filament. On the AD5X and the
 Creality CFS printers colours swap through one nozzle, so multi-colour prints take a
@@ -62,8 +65,9 @@ supported yet because no slicer ships a profile for it.
 
 - Windows, Linux or macOS
 - A slicer that has the printer's profiles: Flash Studio or OcraSlicer for the
-  Flashforge printers, OrcaSlicer or Creality Print for the Creality ones. OrcaSlicer 2.4
-  and later packs its profiles into `.opc` files; PlateShift reads those directly.
+  Flashforge printers, OrcaSlicer or Creality Print for the Creality ones, OrcaSlicer for
+  the Snapmaker U1. OrcaSlicer 2.4 and later packs its profiles into `.opc` files;
+  PlateShift reads those directly, including the ones inside the Microsoft Store app.
 - On Windows, `PlateShift.exe`; on macOS, `PlateShift.app`. Both need nothing else
   installed. Running from source instead needs Python 3.11 or newer with Tk
   (standard library only, nothing to `pip install`).
@@ -148,6 +152,13 @@ The macOS build is tested automatically against the official OrcaSlicer for Mac,
 hasn't had much use on real Macs yet; reports are welcome.
 
 ## Use it
+
+**Printables (PrusaSlicer) projects** convert just like MakerWorld ones: drop the 3MF
+on the window. PlateShift reads PrusaSlicer's settings (walls, infill, supports, brim,
+seam and so on, under their OrcaSlicer names), its parts and their filaments, painted
+colours and colour changes by height, and the project's picture. A PrusaSlicer 2.9
+project with several beds becomes a project with a plate per bed. The PrusaSlicer
+file must be a project (saved with **File → Save Project**), not just a model.
 
 **Window:** run `PlateShift.exe` on Windows, `PlateShift.app` on macOS, or
 `./plateshift.sh` on Linux (`PlateShift.bat` on Windows when running from source).
@@ -286,6 +297,7 @@ converted settings behind.
 | Models, per-object settings, plates | Copied unchanged, unless you leave plates out: then their objects, pictures and per-plate settings go and the rest are renumbered |
 | Object positions | If the bed is a different size, objects and prime towers are moved so they stay where they were on their plate. A prime tower that would then run into an object is moved to the nearest clear spot. Anything that hangs off a plate, is too tall or leaves no room for the tower gets a warning |
 | Sliced G-code | Removed, because it was made for the original printer |
+| PrusaSlicer projects | Read into the same form first: settings renamed to OrcaSlicer's (rectilinear infill becomes zig-zag, organic supports become tree supports), parts split into their own meshes, each bed a plate |
 | Bambu Studio 2.x extras | Per-nozzle-type lists are cut to the standard nozzle, `#D6B685FF` colours become `#D6B685`, Bambu-only options are dropped |
 | Version label | Every file is labelled the way Flash Studio labels its own projects, so it opens them without a "newer 3MF version" warning |
 
@@ -319,6 +331,9 @@ The original file is never modified.
   (variable layer height), as the pauses could land on the wrong layer. Where the
   printer parks for the swap is up to its firmware: the Creator 5 Pro goes to the back
   right corner.
+- From PrusaSlicer projects, layer heights that change up an object (variable layer
+  height, height range modifiers) aren't carried over; you get a warning. Settings
+  PrusaSlicer gives as a percentage of the line width are left at the target's own.
 - Check the first layer and supports in the the slicer before printing anything large.
 
 ## How it works
@@ -327,7 +342,9 @@ A 3MF project is a zip. `Metadata/project_settings.config` holds every slicer
 setting as JSON, `Metadata/model_settings.config` holds objects and plates,
 `3D/3dmodel.model` holds where each object sits and the `3D/Objects/*.model` files
 hold the meshes, with painted colours stored per triangle as a small bit-packed tree
-(`plateshift/paint.py`). PlateShift resolves the target presets through their
+(`plateshift/paint.py`). A PrusaSlicer project keeps its settings as text in
+`Metadata/Slic3r_PE.config` and its parts as ranges of one object's triangles;
+`plateshift/prusa.py` rewrites it into the Bambu form first. PlateShift resolves the target presets through their
 `inherits` chains (`plateshift/profiles.py`), reading OrcaSlicer's packed `.opc`
 profile files itself where needed (`plateshift/opc.py`, written from the layout in
 OrcaSlicer's `docs/HLSD/preset-cache.md`), builds new project settings and rewrites
@@ -356,7 +373,8 @@ python -m unittest discover -s tests
 The tests build small Bambu-style projects in code. One extra test runs against
 the real Flashforge presets when Flash Studio or OrcaSlicer is installed.
 
-PlateShift is not affiliated with Bambu Lab, Flashforge, Creality or MakerWorld.
+PlateShift is not affiliated with Bambu Lab, MakerWorld, Prusa Research, Printables,
+Flashforge, Creality or Snapmaker.
 
 ## Contact
 
