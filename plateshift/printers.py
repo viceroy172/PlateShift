@@ -115,6 +115,10 @@ TARGETS = [
         ("SPARKX i7 0.4 nozzle", "0.20mm Standard @SPARKX i7 0.4 nozzle")], 4),
     _creality("sparkxi8", "Creality SparkX i8", "SparkX i8",
               _same_names("SPARKX i8 0.4 nozzle", "0.20mm Standard @SPARKX i8 0.4 nozzle"), 4, CREALITY_PRINT),
+
+    # snapmaker U1: four toolheads that swap in; profiles from orcaslicer
+    Target("u1", "Snapmaker U1", "Snapmaker", "Snapmaker U1 (0.4 nozzle)",
+           "0.20 Standard @Snapmaker U1 (0.4 nozzle)", 4, "U1", slicers=("OrcaSlicer",)),
 ]
 
 BY_KEY = {t.key: t for t in TARGETS}

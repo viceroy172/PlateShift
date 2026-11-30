@@ -22,7 +22,7 @@ class PrinterListTests(unittest.TestCase):
                 self.assertTrue(t.machine and t.default_process and t.vendor)
                 for machine, process in t.preset_names():
                     self.assertIn("0.4", machine)
-                    self.assertTrue(process.startswith("0.20mm"))
+                    self.assertTrue(process.startswith("0.20"))   # snapmaker leaves out the mm
                 self.assertTrue(set(t.slicers) <= {"Flash Studio", "OrcaSlicer", "Creality Print"})
                 if t.toolheads == 1:
                     self.assertIn("single colour", t.label)

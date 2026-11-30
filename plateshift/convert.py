@@ -512,6 +512,8 @@ def _model_entries(zin: zipfile.ZipFile) -> list[str]:
     return [n for n in zin.namelist() if n.startswith("3D/") and n.endswith(".model")]
 
 
+_PLATE_MAPS = re.compile(r'\s*<metadata key="(?:filament_map_mode|filament_maps|filament_volume_maps|'
+                         r'filament_nozzle_maps)" value="[^"]*"\s*/>')
 _EXTRUDER_META = re.compile(
     r'(<metadata\b[^>]*key="(?:extruder|' + "|".join(FILAMENT_INDEX_KEYS) + r')"[^>]*value=")(\d+)(")')
 
@@ -702,6 +704,11 @@ def _carry_over(src: dict, out: dict, process: dict, keep: list[str], merge: lis
     return changed
 
 
+def _any_nozzle(out: dict) -> str:
+    """filament_printable for a filament that may use every nozzle: a bit each"""
+    return str((1 << max(len(_as_list(out.get("nozzle_diameter"))), 1)) - 1)
+
+
 def _filament_lists(out: dict, src: dict, chosen: list[dict], reps: list[int]) -> list[dict]:
     """one entry per toolhead for every setting the chosen presets define"""
     settings = [settings_only(p) for p in chosen]
@@ -713,8 +720,8 @@ def _filament_lists(out: dict, src: dict, chosen: list[dict], reps: list[int]) -
         for fs, r in zip(settings, reps, strict=True):
             if key in fs:
                 values.append(_first(fs[key]))
-            elif key in NOZZLE_BOUND:   # the target's own default: any nozzle
-                values.append(str((1 << max(len(_as_list(out.get("nozzle_diameter"))), 1)) - 1))
+            elif key in NOZZLE_BOUND:   # any of the target's nozzles
+                values.append(_any_nozzle(out))
             else:
                 fallback = src.get(key)
                 values.append(fallback[r] if isinstance(fallback, list) and r < len(fallback)
@@ -864,6 +871,11 @@ def _rewrite_settings(src: dict, lib: ProfileLibrary, target: Target, overrides:
                | set().union(*filament_settings) | set(keep))
     filament_keys = set().union(*(settings_only(p) for p in plan.candidates)) if plan.candidates else set()
     _tidy_leftovers(out, src, covered, len(plan.filaments), reps, filament_keys)
+    # said outright: orca's default (3) means nozzles 1 and 2 only, and on a printer with
+    # more its command line refuses whatever is on the others
+    for key in NOZZLE_BOUND:
+        if key not in out:
+            out[key] = [_any_nozzle(out)] * len(reps)
     _identity(out, lib, machine, process, chosen, changed, [s.colour for s in report.slots])
 
     one_nozzle = len(_as_list(machine.get("nozzle_diameter"))) <= 1
@@ -1266,11 +1278,7 @@ class _Conversion:
                 self.touched.add(name)
                 self.report.repainted += n
         if self.model_settings is not None:
-            ms = _remap_numbers(_EXTRUDER_META.pattern, self.model_settings, mapping)
-            self.model_settings = re.sub(
-                r'(<metadata key="filament_maps" value=")[^"]*(")',
-                lambda m: m.group(1) + " ".join(str(i) for i in range(1, max(plan.merge) + 1)) + m.group(2),
-                ms)
+            self.model_settings = _remap_numbers(_EXTRUDER_META.pattern, self.model_settings, mapping)
             self.model_settings_changed = True
         if CUSTOM_GCODE in self.entries:
             xml = _remap_numbers(r'(\bextruder=")(\d+)(")', self.current(CUSTOM_GCODE), mapping)
@@ -1307,6 +1315,17 @@ class _Conversion:
         self.report.loads = sorted((plate, h, f) for (plate, h), f in heights.first_loaded(spans, toolhead_of).items()
                                    if h in shared and f != lead.get(h))
         return found
+
+    def drop_plate_maps(self) -> None:
+        """a plate's own choice of which filament goes to which nozzle belongs to the source
+        printer (an H2C's two nozzles); the target's own mapping applies instead. left in,
+        orcaslicer refuses a U1 project with every filament it maps past nozzle 2"""
+        if self.model_settings is None:
+            return
+        ms = _PLATE_MAPS.sub("", self.model_settings)
+        if ms != self.model_settings:
+            self.model_settings = ms
+            self.model_settings_changed = True
 
     def write_pauses(self, found: list, plan: Plan, settings: dict,
                      park: dict[int, tuple[float, float]] | None = None) -> None:
@@ -1654,6 +1673,7 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         if target.toolheads == 1 and len(plan.filaments) > 1 and not found and not job.report.loads:
             job.report.warnings.append("all colours print in one filament on this printer")
         job.recolour(plan)
+        job.drop_plate_maps()
         job.relocate(settings, old_box, new_box, plate_of, plate_count)
         _fit_prime_towers(settings, new_box, plate_count, max(plan.merge))
         job.clear_prime_towers(settings, new_box, plate_of, plate_count, max(plan.merge))

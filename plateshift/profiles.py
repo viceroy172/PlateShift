@@ -72,6 +72,8 @@ def default_profile_roots() -> list[Path]:
             roots.append(pf / "Flashforge" / "Flash Studio Desktop" / "resources" / "profiles")
             roots.append(pf / "OrcaSlicer" / "resources" / "profiles")
             roots.extend(sorted(pf.glob("Creality/Creality Print*/resources/profiles"), reverse=True))
+        from .slicers import store_profile_roots   # here: slicers is the heavier module
+        roots += [r for r in store_profile_roots() if r not in roots]
     extra = os.environ.get("PLATESHIFT_PROFILES")
     if extra:
         roots = [Path(p) for p in extra.split(os.pathsep) if p] + roots

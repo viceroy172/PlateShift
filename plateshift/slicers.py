@@ -95,6 +95,27 @@ def _exe_from_uninstall(values: dict, exe_name: str) -> Path | None:
     return None
 
 
+def store_profile_roots() -> list[Path]:
+    """the profiles inside microsoft store installs (OrcaSlicer from the store). its own
+    settings folder only gets the brands chosen in it; the rest stay in the app"""
+    if sys.platform != "win32":
+        return []
+    roots = []
+    try:
+        entries = list(_registry_entries(APP_PATHS))
+    except OSError:
+        return []
+    for name, values in entries:
+        if name.lower() not in {exe.lower() for _, exe, _ in KNOWN}:
+            continue
+        target = Path(str(values.get("") or "").strip('"'))
+        if "WindowsApps" in target.parts:
+            profiles = target.parent / "resources" / "profiles"
+            if profiles.is_dir() and profiles not in roots:
+                roots.append(profiles)
+    return roots
+
+
 def _windows() -> list[Slicer]:
     found: dict[str, Path] = {}
     entries = list(_registry_entries(UNINSTALL)) + list(_registry_entries(UNINSTALL_32))

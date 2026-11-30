@@ -269,7 +269,9 @@ class ConvertTests(unittest.TestCase):
         # the filament off toolheads 3 and 4 and the slice was refused
         n = len(bambu_settings()["filament_colour"])
         _, _, s = self.convert(bambu_settings(filament_printable=["3"] * n))
-        self.assertNotIn("filament_printable", s)
+        # every toolhead allowed, said outright: orca's default (3) would mean nozzles 1 and 2
+        nozzles = s["nozzle_diameter"] if isinstance(s["nozzle_diameter"], list) else [s["nozzle_diameter"]]
+        self.assertEqual(s["filament_printable"], [str((1 << len(nozzles)) - 1)] * len(s["filament_colour"]))
         # a preset that limits itself (flashforge's elastic: toolheads 1 and 2) keeps that,
         # the others may use any of the four
         out = {"nozzle_diameter": ["0.4"] * 4}
@@ -277,6 +279,24 @@ class ConvertTests(unittest.TestCase):
                         [{"name": "tpu", "filament_printable": ["3"]}, {"name": "a"}, {"name": "b"}, {"name": "c"}],
                         [0, 1, 2, 3])
         self.assertEqual(out["filament_printable"], ["3", "15", "15", "15"])
+
+    def test_a_plates_own_nozzle_mapping_is_dropped(self):
+        # an H2C plate says which of its two nozzles each filament uses; orcaslicer
+        # refused a U1 project with that left in
+        src = write_project(self.tmp / "h2c.3mf", bambu_settings(), [[(128, 128)]])
+        with zipfile.ZipFile(src) as z:
+            entries = {n: z.read(n) for n in z.namelist()}
+        entries["Metadata/model_settings.config"] = entries["Metadata/model_settings.config"].replace(
+            b'<metadata key="plater_id" value="1"/>',
+            b'<metadata key="plater_id" value="1"/><metadata key="filament_map_mode" value="Manual"/>'
+            b'<metadata key="filament_maps" value="1 2 2 2"/>')
+        with zipfile.ZipFile(src, "w") as z:
+            for n, data in entries.items():
+                z.writestr(n, data)
+        convert(src, self.tmp / "out.3mf", TARGET, self.lib)
+        settings = read(self.tmp / "out.3mf", "Metadata/model_settings.config")
+        self.assertNotIn("filament_map", settings)
+        self.assertIn('key="plater_id" value="1"', settings)
 
     def test_toolhead_colours_can_be_changed(self):
         report, _, s = self.convert(colours={1: "#2e7d32", 3: "A81608"})
