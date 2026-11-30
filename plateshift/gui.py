@@ -1290,12 +1290,38 @@ class App:
             models.configure(values=list(listed))
             model.set(next(iter(listed), ""))
 
+        listed_already = ttk.Label(box, foreground=BRAND_BLUE, wraplength=440, justify="left")
+        add_button: list = []   # made below, with the other buttons
+
+        def chosen():
+            """(the printer as it would be added, the one PlateShift lists already or None)"""
+            machine = listed.get(model.get())
+            if machine is None:
+                return None, None
+            try:
+                colours = int(slots.get()) if machine.nozzles == 1 else machine.nozzles
+            except ValueError:
+                colours = 1
+            target = catalogue.make_target(machine, max(1, min(colours, 16)))
+            same = next((t for t in self.targets if t.toolheads == target.toolheads and target.machine in
+                         {t.machine, *(m for m, _ in t.alternatives)}), None)
+            return target, same
+
+        def show_already(*_):
+            # a printer that's in the list already is chosen, not added a second time
+            _, same = chosen()
+            listed_already.configure(text=f"Already in PlateShift's list as {same.label}: it's chosen, "
+                                          "not added again." if same else "")
+            if add_button:
+                add_button[0].configure(text="Choose" if same else "Add")
+
         def model_picked(*_):
             machine = listed.get(model.get())
             for w in (slots_label, slots_box, slots_hint):
                 w.grid_remove()
             if machine is None:
                 about.configure(text="")
+                show_already()
                 return
             heads = f"{machine.nozzles} toolheads" if machine.nozzles > 1 else "one nozzle"
             about.configure(text=f"{heads} · {machine.nozzle} mm · profiles from {machine.slicer}")
@@ -1303,21 +1329,16 @@ class App:
                 slots_label.grid(row=4, column=0, sticky="w", pady=(8, 0))
                 slots_box.grid(row=4, column=1, sticky="w", padx=(8, 0), pady=(8, 0))
                 slots_hint.grid(row=5, column=1, sticky="w", padx=(8, 0))
+            show_already()
         brand.trace_add("write", brand_picked)
         model.trace_add("write", model_picked)
+        slots.trace_add("write", show_already)
+        listed_already.grid(row=6, column=1, sticky="w", padx=(8, 0), pady=(8, 0))
 
         def add():
-            machine = listed.get(model.get())
-            if machine is None:
+            target, same = chosen()
+            if target is None:
                 return
-            try:
-                colours = int(slots.get()) if machine.nozzles == 1 else machine.nozzles
-            except ValueError:
-                colours = 1
-            target = catalogue.make_target(machine, max(1, min(colours, 16)))
-            # a printer PlateShift lists already: just choose it
-            same = next((t for t in self.targets if t.toolheads == target.toolheads and target.machine in
-                         {t.machine, *(m for m, _ in t.alternatives)}), None)
             if same is None:
                 saved = self.settings.setdefault("my_printers", [])
                 saved[:] = [d for d in saved if d.get("key") != target.key] + [catalogue.to_dict(target)]
@@ -1339,10 +1360,13 @@ class App:
                     row=9 + i, column=2, sticky="e", pady=1)
         buttons = ttk.Frame(box)
         buttons.grid(row=50, column=0, columnspan=3, sticky="e", pady=(14, 0))
-        ttk.Button(buttons, text="Add", command=add).pack(side="right")
+        add_button.append(ttk.Button(buttons, text="Add", command=add))
+        add_button[0].pack(side="right")
         ttk.Button(buttons, text="Close", command=win.destroy).pack(side="right", padx=6)
         win.bind("<Escape>", lambda e: win.destroy())
-        self.wizard = {"brand": brand, "model": model, "slots": slots, "add": add}  # for tests
+        show_already()
+        self.wizard = {"brand": brand, "model": model, "slots": slots, "add": add,  # for tests
+                       "button": add_button[0], "already": listed_already}
 
     def remove_printer(self, target):
         saved = self.settings.get("my_printers", [])

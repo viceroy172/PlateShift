@@ -240,7 +240,10 @@ class WindowTests(unittest.TestCase):
         app.printer_wizard()
         app.wizard["brand"].set("Testvendor")
         self.assertEqual(app.wizard["model"].get(), "Test C5P")
-        # it's already a built-in printer (FOUR uses the same profile), so it's just chosen
+        # it's already a built-in printer (FOUR uses the same profile), so it's just chosen,
+        # and the window says so before you click
+        self.assertEqual(str(app.wizard["button"].cget("text")), "Choose")
+        self.assertIn(FOUR.label, str(app.wizard["already"].cget("text")))
         app.wizard["add"]()
         self.assertEqual(len(app.targets), before)
         self.assertEqual(app.printer.get(), FOUR.label)
@@ -250,6 +253,8 @@ class WindowTests(unittest.TestCase):
         app.printer.set(ONE.label)
         app.printer_wizard()
         app.wizard["brand"].set("Testvendor")
+        self.assertEqual(str(app.wizard["button"].cget("text")), "Add")
+        self.assertEqual(str(app.wizard["already"].cget("text")), "")
         app.wizard["add"]()
         added = app.target()
         self.assertEqual(added.label, "Testvendor Test C5P")
