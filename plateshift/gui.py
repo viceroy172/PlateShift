@@ -19,10 +19,10 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 
 from . import REPO_URL, __version__, bugreport, catalogue, dnd, integration, sendprint, typeahead
 from .icon_data import ICONS
-from .preview import plate_pictures
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
 from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, plate_names,
-                      plan_for_plates, plate_output, process_choices, suggest, swap_layout, unique_output)
+                      plan_for_plates, plate_output, plate_previews, process_choices, suggest, swap_layout,
+                      unique_output)
 from .printers import TARGETS
 from .profiles import ProfileLibrary, locate, user_preset_dirs
 from .slicers import CAN_TEST, Slicer, find_slicers, open_in, test_slicer
@@ -461,7 +461,7 @@ class App:
             result = (None, None, None, [], [])
             try:
                 located, lib = self.library(target)
-                result = (source, located, analyse(source, located, lib), plate_pictures(source),
+                result = (source, located, analyse(source, located, lib), plate_previews(source),
                           plate_names(source))
             except Exception as exc:  # anything at all: the window must never stay busy
                 self.write(f"✗ {source.name}: not converted", "fail")
@@ -621,6 +621,8 @@ class App:
         """the plate picture the project carries, so you can see it's the right file"""
         images = []
         for data in pictures:
+            if data is None:   # a plate with nothing on it
+                continue
             try:
                 images.append(tk.PhotoImage(data=base64.b64encode(data).decode("ascii")))
             except tk.TclError:

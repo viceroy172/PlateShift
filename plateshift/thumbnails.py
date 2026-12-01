@@ -14,7 +14,6 @@ import struct
 import zlib
 from pathlib import Path
 
-from .preview import plate_pictures
 
 LINE = 78   # base64 characters per line, as orca writes them
 MAX_SIDE = 1024
@@ -231,10 +230,11 @@ def _add(gcode: Path, project: Path, plate: int | None) -> bool:
     if plate is None:
         m = _PLATE.search(gcode.name)
         plate = int(m.group(1)) if m else 1
-    pictures = plate_pictures(project)
-    if not pictures:
+    from .convert import plate_previews   # convert is big; only needed here
+    pictures = plate_previews(project)
+    png = pictures[plate - 1] if 0 < plate <= len(pictures) else None
+    if png is None:
         return False
-    png = pictures[plate - 1] if 0 < plate <= len(pictures) else pictures[0]
     text = block(png, sizes).encode()
     # after the header and the blank line under it, where orca puts them
     at = head.find(_HEAD)

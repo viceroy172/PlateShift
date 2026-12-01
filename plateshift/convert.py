@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import fit, heights, paint, prusa
+from . import fit, heights, paint, preview, prusa, render
 from .printers import Target
 from .profiles import ProfileLibrary, settings_only
 
@@ -1336,6 +1336,49 @@ def plate_names(source: Path) -> list[str]:
     with _plain_errors(source.name), _open(source) as zin:
         settings = zin.read(MODEL_SETTINGS).decode("utf-8") if MODEL_SETTINGS in zin.namelist() else None
         return _plate_names(settings)
+
+
+MAX_DRAWN = 20   # plates drawn for a project without pictures; big models are slow
+
+
+def plate_previews(source: Path) -> list[bytes | None]:
+    """a picture of each plate, plate 1 first: the one the project saved, else one
+    drawn from its models. None for a plate with nothing on it. never raises"""
+    try:
+        with _open(Path(source)) as zin:
+            return _previews(zin)
+    except Exception:
+        return list(preview.plate_pictures(Path(source)))
+
+
+def _previews(zin: zipfile.ZipFile) -> list[bytes | None]:
+    infos = {i.filename: i for i in zin.infolist()}
+    model_settings = zin.read(MODEL_SETTINGS).decode("utf-8", "replace") if MODEL_SETTINGS in infos else None
+    plate_of, count = _plate_of_instances(model_settings)
+    # a project that doesn't list its plates still numbers its pictures
+    count = max([count] + [int(m.group(1)) for n in infos if (m := preview.PLATE_PICTURE.match(n))])
+
+    def saved(name: str) -> bytes | None:
+        info = infos.get(name)
+        if info is None or info.file_size > preview.MAX_PNG:
+            return None
+        data = zin.read(name)
+        return data if data.startswith(b"\x89PNG") else None
+
+    pictures = [saved(f"Metadata/plate_{n}.png") for n in range(1, count + 1)]
+    if count == 1 and pictures[0] is None:
+        pictures[0] = next((p for p in map(saved, preview.FALLBACKS) if p), None)
+    missing = [i for i, p in enumerate(pictures) if p is None][:MAX_DRAWN]
+    if missing and MAIN_MODEL in infos:
+        models = {n: zin.read(n).decode("utf-8", "replace") for n in _model_entries(zin)}
+        settings = json.loads(zin.read(PROJECT_SETTINGS).decode("utf-8-sig")) if PROJECT_SETTINGS in infos else {}
+        colours = [_plain_colour(c) for c in _as_list(settings.get("filament_colour"))]
+        events = heights.layer_events(zin.read(CUSTOM_GCODE).decode("utf-8", "replace")
+                                      if CUSTOM_GCODE in infos else None)
+        for plate in missing:
+            pictures[plate] = render.picture(models, MAIN_MODEL, model_settings, plate_of, plate, colours,
+                                             events.get(plate))
+    return pictures
 
 
 def parse_plates(text: str) -> list[int]:

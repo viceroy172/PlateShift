@@ -9,9 +9,9 @@ from pathlib import Path
 
 MAX_PNG = 8 * 1024 * 1024
 # bambu and orca save plate_<n>.png per plate; others a single thumbnail
-_FALLBACKS = ("Metadata/thumbnail.png", "Auxiliaries/.thumbnails/thumbnail_middle.png",
+FALLBACKS = ("Metadata/thumbnail.png", "Auxiliaries/.thumbnails/thumbnail_middle.png",
               "Metadata/plate_1_small.png")
-_PLATE = re.compile(r"^Metadata/plate_(\d+)\.png$", re.IGNORECASE)
+PLATE_PICTURE = re.compile(r"^Metadata/plate_(\d+)\.png$", re.IGNORECASE)
 
 
 def plate_pictures(path: Path) -> list[bytes]:
@@ -20,8 +20,8 @@ def plate_pictures(path: Path) -> list[bytes]:
     try:
         with zipfile.ZipFile(path) as z:
             infos = {i.filename: i for i in z.infolist() if i.file_size <= MAX_PNG}
-            plates = sorted((int(m.group(1)), name) for name in infos if (m := _PLATE.match(name)))
-            names = [name for _, name in plates] or [n for n in _FALLBACKS if n in infos][:1]
+            plates = sorted((int(m.group(1)), name) for name in infos if (m := PLATE_PICTURE.match(name)))
+            names = [name for _, name in plates] or [n for n in FALLBACKS if n in infos][:1]
             return [data for data in (z.read(n) for n in names) if data.startswith(b"\x89PNG")]
     except (OSError, zipfile.BadZipFile, KeyError, ValueError, RuntimeError):
         return []
