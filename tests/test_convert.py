@@ -18,7 +18,8 @@ from plateshift import paint  # noqa: E402
 from plateshift.convert import (ConversionError, _clear_prime_towers, _depth_for_height,  # noqa: E402
                                 _drop_gcode_rels, _filament_lists, _overlaps, _plate_centre, _plate_columns,
                                 _tower_parks, _tower_size, analyse, choose_filament, process_choices,
-                                convert, lead_colour, swap_layout, unique_output)
+                                convert, lead_colour, swap_layout, tower_needs, unique_output)
+from plateshift.heights import Span  # noqa: E402
 from plateshift.printers import BY_KEY, Target  # noqa: E402
 from plateshift.profiles import ProfileLibrary, locate  # noqa: E402
 
@@ -467,10 +468,10 @@ class ConvertTests(unittest.TestCase):
         settings = bambu_settings(bed=180, wipe_tower_x=["90", "170"], wipe_tower_y=["45"],
                                   prime_tower_width="35")
         _, _, s = self.convert(settings)
-        # 170 scales to 241.8; kept on the bed with room for the tower, its brim and a gap
+        # 170 scales to 241.8; kept on the bed with room for the tower, its brim and a mm
         side, _, brim = _tower_size(s, len(s["filament_colour"]))
         self.assertEqual(s["wipe_tower_x"][0], "128")
-        self.assertAlmostEqual(float(s["wipe_tower_x"][1]), 256 - side - brim - 5, places=2)
+        self.assertAlmostEqual(float(s["wipe_tower_x"][1]), 256 - side - brim - 1, places=2)
         self.assertEqual(s["wipe_tower_y"], ["64", "64"])  # one per plate, like x
 
     def test_bed_type_comes_from_the_printer(self):
@@ -732,17 +733,52 @@ class PrimeTowerTests(unittest.TestCase):
         self.assertAlmostEqual(narrow[0], wide[0])
 
     def test_flushing_into_the_tower_makes_it_bigger(self):
-        flush = dict(self.TOWER, flush_volumes_matrix=["0", "280", "280", "0"], flush_multiplier=["1"])
+        flush = dict(self.TOWER, flush_volumes_matrix=["0", "280", "280", "0"], flush_multiplier=["1"],
+                     single_extruder_multi_material="1")
         kept_out = _tower_size(dict(flush, purge_in_prime_tower="0"), 4)[0]
         purged = _tower_size(dict(flush, purge_in_prime_tower="1"), 4)[0]
-        self.assertGreater(purged, kept_out * 2)
+        self.assertGreater(purged, kept_out * 1.8)
         # orca made this tower about 65 mm square for the CFS profiles
-        self.assertTrue(66 < purged < 85, purged)
+        self.assertTrue(60 < purged < 70, purged)
 
     def test_tall_towers_are_deeper(self):
-        self.assertEqual(_depth_for_height(0), 0)
+        self.assertEqual(_depth_for_height(0), 5)
         self.assertAlmostEqual(_depth_for_height(175), 30)
         self.assertEqual(_depth_for_height(500), 60)
+
+    # flash studio's c5p settings for its own towers
+    C5P = {"prime_tower_width": "35", "prime_volume": "30", "layer_height": "0.2",
+           "initial_layer_print_height": "0.25", "prime_tower_brim_width": "-1", "enable_prime_tower": "1",
+           "wipe_tower_type": "type1", "wipe_tower_wall_type": "rib", "prime_tower_infill_gap": "165%",
+           "wipe_tower_extra_rib_length": "10", "nozzle_diameter": ["0.4"] * 4}
+
+    def test_tower_size_matches_flash_studio(self):
+        # measured from flash studio's g-code: brim edge to brim edge
+        for settings, colours, height, measured in (
+                (self.C5P, 4, 40.28, 49.3),                           # benchy, 4 colours
+                (dict(self.C5P, layer_height="0.25"), 3, 27.2, 39.5),  # two dragons
+                (dict(self.C5P, layer_height="0.08"), 2, 1.72, 37.5)):  # bookmarks
+            width, depth, brim = _tower_size(settings, colours, height)
+            self.assertEqual(width, depth)
+            # never smaller than the real thing, and not much bigger
+            self.assertTrue(0 <= width + 2 * brim - measured < 2.5, (colours, width + 2 * brim, measured))
+
+    def test_tower_is_sized_for_the_busiest_layer(self):
+        spans = {0: {1: Span(0, 1.3), 2: Span(1.3, 1.4), 3: Span(1.4, 1.7), 4: Span(1.7, 2.2)},
+                 1: {1: Span(0, 40), 2: Span(5, 30), 3: Span(10, 20)},
+                 2: {1: Span(0, 10)}}
+        # colours changing at heights only ever change once a layer; the tower stops at the last
+        self.assertEqual(tower_needs(spans), {0: (2, 1.7), 1: (3, 30)})
+
+    def test_a_tower_fits_where_the_busiest_layer_allows(self):
+        # four 160 mm bookmarks, a colour change at a few heights: the tower fits behind them
+        settings = dict(self.C5P, layer_height="0.08", wipe_tower_x=["165"], wipe_tower_y=["203"])
+        marks = [(0, _square(x, 48, x + 35, 208), 2.2) for x in (37, 82, 128, 176)]
+        self.assertEqual(_clear_prime_towers(settings, (0, 0, 256, 256), marks, 4, {0: (2, 1.72)}), [])
+        self.assertGreater(float(settings["wipe_tower_y"][0]), 208)
+        # every colour on every layer: no room
+        settings = dict(settings, wipe_tower_y=["203"])
+        self.assertEqual(_clear_prime_towers(settings, (0, 0, 256, 256), marks, 4), [0])
 
     def test_pauses_park_over_each_plates_tower(self):
         settings = dict(self.TOWER, wipe_tower_x=["15", "200"], wipe_tower_y=["219.8"], prime_tower_width="35")
@@ -756,7 +792,7 @@ class PrimeTowerTests(unittest.TestCase):
         self.assertEqual(_clear_prime_towers(settings, (0, 0, 256, 256), [model], 4), [])
         x, y = float(settings["wipe_tower_x"][0]), float(settings["wipe_tower_y"][0])
         side, _, brim = _tower_size(settings, 4, 50.0)
-        gap = brim + 5
+        gap = brim + 3
         clear = x + side + gap <= 80 or x - gap >= 180 or y + side + gap <= 80 or y - gap >= 180
         self.assertTrue(clear, (x, y))
 

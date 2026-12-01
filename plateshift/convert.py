@@ -1054,7 +1054,8 @@ def _move_prime_towers(settings: dict, old_box, new_box) -> None:
         settings[key] = moved
 
 
-TOWER_GAP = 5.0
+TOWER_GAP = 3.0    # between the tower's brim and an object
+TOWER_EDGE = 1.0   # between the brim and the edge of the bed
 TOWER_PARK_INSET = 10.0   # how far inside the tower's corner a pause parks
 
 
@@ -1076,7 +1077,8 @@ def _has_prime_tower(settings: dict, filaments: int) -> bool:
 
 
 # slicers make tall prime towers deeper so they don't topple: (height, depth) mm
-TOWER_DEPTH_BY_HEIGHT = ((5.0, 0.0), (100.0, 20.0), (250.0, 40.0), (350.0, 60.0))
+TOWER_DEPTH_BY_HEIGHT = ((5.0, 5.0), (100.0, 20.0), (250.0, 40.0), (350.0, 60.0))
+ORCA_FLUSH = 280.0   # orca's flush volume when a profile has none
 
 
 def _depth_for_height(height: float) -> float:
@@ -1084,32 +1086,132 @@ def _depth_for_height(height: float) -> float:
     if height <= points[0][0]:
         return points[0][1]
     for (h0, d0), (h1, d1) in zip(points, points[1:]):
-        if height <= h1:
+        if height < h1:
             return d0 + (height - h0) / (h1 - h0) * (d1 - d0)
     return points[-1][1]
 
 
+def _setting_at(settings: dict, key: str, index: int, default: float) -> float:
+    values = _as_list(settings.get(key))
+    return _as_float(values[min(index, len(values) - 1)], default) if values else default
+
+
+def _on(value) -> bool:
+    return str(_first(value)).strip().lower() not in ("0", "false", "", "none")
+
+
+def _rib_side(width: float, depth: float, rib_width: float, extra_rib: float, height: float) -> float:
+    """the square a rib walled tower covers: the ribs run along the diagonals, and a
+    tower too small to stand up gets longer ribs, not a bigger body"""
+    if width <= 0 or depth <= 0:
+        return 0.0
+    diagonal = math.hypot(width, depth)
+    ribs = diagonal
+    if depth < _depth_for_height(height):
+        ribs = max(ribs, _depth_for_height(height) * math.sqrt(2))
+    ribs = max(diagonal, ribs + extra_rib)
+    rib = min(rib_width, min(width, depth) / 2)
+    return max(width, depth) + 2 * ((ribs - diagonal) / 2 + rib / 2) / math.sqrt(2)
+
+
+def _blocks_depth(purges: list[tuple[float, int]], width: float, layer: float, nozzle: float,
+                  spacing: float) -> float:
+    """depth of a bambu style tower (flashforge uses these) for a layer purging every
+    filament but the first. purges: (volume, adhesion group) per filament"""
+    line = nozzle * 1.25
+    length = width - 2 * line
+    if not purges or length <= 0:
+        return 0.0
+    area = layer * (line - layer * (1 - math.pi / 4))
+    gap = line * spacing
+    blocks: dict[int, list] = {}
+    for volume, group in purges:
+        depth = math.ceil(volume / area / length) * gap
+        block = blocks.setdefault(group, [0.0, depth, 0])
+        block[0] += depth
+        block[1] = min(block[1], depth)
+        block[2] += 1
+    return line + sum(total - (least if count == len(purges) else 0) for total, least, count in blocks.values())
+
+
 def _tower_size(settings: dict, filaments: int, height: float = 0.0) -> tuple[float, float, float]:
-    """(width, depth, brim) of the prime tower on the bed, estimated generously.
-    orca builds a square tower holding a layer's purging, so its size hardly
-    depends on the width setting: creality's cfs profiles ask for 180 mm and get
-    a tower about 65 mm square"""
-    width = _as_float(settings.get("prime_tower_width"), 35.0)
-    brim = max(_as_float(settings.get("prime_tower_brim_width"), 3.0), 3.0)
-    layer = max(_as_float(settings.get("layer_height"), 0.2), 0.05)
-    # every toolhead priming on one layer
-    volume = _as_float(settings.get("prime_volume"), 45.0) * filaments
-    if str(settings.get("purge_in_prime_tower", "0")) not in ("0", "false"):
-        # and flushing the colour before it, on printers that purge into the tower
+    """(width, depth, brim) of the prime tower, worked out the way orca does before it
+    slices (WipeTowerEstimate.cpp). filaments: the most printed on one layer; height:
+    where the last colour change is. the tower starts at wipe_tower_x/y and its brim
+    goes all round. flash studio's towers came within a mm of this"""
+    filaments = max(filaments, 2)
+    layer = _as_float(settings.get("layer_height"), 0.2) or 0.2
+    first = _as_float(settings.get("initial_layer_print_height"), 0.0)
+    if first > 0:
+        layer = min(layer, first)
+    layer = max(layer, 0.05)
+    # flashforge's towers are bambu's kind (type1), orca's own are type2
+    type1 = str(_first(settings.get("wipe_tower_type")) or "type2") == "type1"
+    width = _as_float(settings.get("prime_tower_width"), 60.0)
+    prime = _as_float(settings.get("prime_volume"), 45.0)
+    spacing = _as_float(settings.get("prime_tower_infill_gap" if type1 else "wipe_tower_extra_spacing"),
+                        150.0 if type1 else 100.0) / 100
+    rib_width = _as_float(settings.get("wipe_tower_rib_width"), 8.0)
+    extra_rib = _as_float(settings.get("wipe_tower_extra_rib_length"), 0.0)
+    nozzle = _as_float(settings.get("nozzle_diameter"), 0.4) or 0.4
+    ribs = str(_first(settings.get("wipe_tower_wall_type")) or "rib") == "rib"
+    line = nozzle * 1.25
+    purge = max([prime] + [_setting_at(settings, "filament_minimal_purge_on_wipe_tower", i, 0.0)
+                           for i in range(filaments)])
+    volume = purge * (filaments - 1)
+    if _on(settings.get("purge_in_prime_tower")) and _on(settings.get("single_extruder_multi_material")):
+        # one nozzle fed by a filament changer flushes the old colour out into the tower
         flushes = [_as_float(v, 0.0) for v in _as_list(settings.get("flush_volumes_matrix"))]
-        multiplier = _as_float((_as_list(settings.get("flush_multiplier")) or ["1"])[0], 1.0)
-        volume += max(flushes, default=0.0) * multiplier * (filaments - 1)
-    # tall towers are made deeper so they stand up
-    side = 1.15 * max((volume / layer) ** 0.5, (width * _depth_for_height(height)) ** 0.5, 15.0)
-    return side, side, brim
+        size = math.isqrt(len(flushes))
+        rows = [flushes[i * size:(i + 1) * size] for i in range(size)] if size and size * size == len(flushes) else []
+        worst = sum(max(r) for r in rows) / len(rows) if rows else ORCA_FLUSH
+        volume = worst * _as_float(settings.get("flush_multiplier"), 1.0) * filaments * 0.6
+    purges = [(15.0 if str(_first(settings.get("prime_volume_mode"))) == "saving"
+               else _setting_at(settings, "filament_prime_volume", i, prime),
+               int(_setting_at(settings, "filament_adhesiveness_category", i, 0)))
+              for i in range(filaments)] if type1 else []
+    if ribs:
+        if purges:
+            square = math.ceil(math.sqrt(_blocks_depth(purges, width, layer, nozzle, spacing) * width) / line) * line
+            side = _rib_side(square, _blocks_depth(purges, square, layer, nozzle, spacing), rib_width,
+                             extra_rib, height)
+        else:
+            square = math.sqrt(volume / layer * spacing)
+            side = _rib_side(square, square, rib_width, extra_rib, height)
+        tower_width = depth = side
+    else:
+        if type1:
+            depth = max(_depth_for_height(height) + line, _blocks_depth(purges, width, layer, nozzle, spacing))
+        else:
+            depth = max(_depth_for_height(height), volume / (layer * width) * spacing)
+        tower_width = width
+    brim = _as_float(settings.get("prime_tower_brim_width"), 3.0)
+    if brim < 0:   # automatic: wider for taller towers
+        brim = min(height, 100.0) / 100 * 8
+    loop = line - (first if first > 0 else layer) * (1 - math.pi / 4)
+    if brim > 0 and loop > 0:   # whole loops
+        brim = int((brim + loop / 2) / loop) * loop + (loop / 2 if type1 else 0)
+    return tower_width, depth, max(brim, 0.0)
 
 
-def _clear_prime_towers(settings: dict, box, objects, filaments: int) -> list[int]:
+def tower_needs(plate_spans: dict[int, dict]) -> dict[int, tuple[int, float]]:
+    """plate -> (most filaments printed on one layer, height of the last colour
+    change), from heights.spans. the slicer sizes the tower for its busiest layer and
+    stops it after the last change"""
+    found = {}
+    for plate, spans in plate_spans.items():
+        if len(spans) < 2:
+            continue
+        cuts = sorted({v for span in spans.values() for v in (span.low, span.high)})
+        busiest = max((sum(1 for span in spans.values() if span.low <= (a + b) / 2 <= span.high)
+                       for a, b in zip(cuts, cuts[1:])), default=1)
+        highs = sorted((span.high for span in spans.values()), reverse=True)
+        found[plate] = (max(busiest, 2), max(highs[1], max(span.low for span in spans.values())))
+    return found
+
+
+def _clear_prime_towers(settings: dict, box, objects, filaments: int,
+                        needs: dict[int, tuple[int, float]] | None = None) -> list[int]:
     """move any plate's prime tower that sits on an object, or off the bed, to the
     nearest clear spot. objects: (plate, outline, height), the outline being the
     object's convex outline from above, anticlockwise in bed coordinates. a smaller bed squeezes objects together, and the slicer refuses a
@@ -1124,10 +1226,12 @@ def _clear_prime_towers(settings: dict, box, objects, filaments: int) -> list[in
     for plate in range(max(len(xs), len(ys))):
         outlines = [b for p, b, _ in objects if p == plate]
         height = max((h for p, _, h in objects if p == plate), default=0.0)
-        width, depth, brim = _tower_size(settings, filaments, height)
-        pad = brim + TOWER_GAP
-        lo_x, hi_x = x0 + pad, x1 - width - pad
-        lo_y, hi_y = y0 + pad, y1 - depth - pad
+        # without the colours' heights: every filament on one layer, up to the top
+        busiest, height = (needs or {}).get(plate, (filaments, height))
+        width, depth, brim = _tower_size(settings, min(busiest, filaments), height)
+        pad, edge = brim + TOWER_GAP, brim + TOWER_EDGE
+        lo_x, hi_x = x0 + edge, x1 - width - edge
+        lo_y, hi_y = y0 + edge, y1 - depth - edge
 
         def clear(x, y):
             # positions are stored rounded, so allow a hair over the edge
@@ -1186,7 +1290,7 @@ def _fit_prime_towers(settings: dict, box, plate_count: int, filaments: int) -> 
     if not _has_prime_tower(settings, filaments):
         return
     width, depth, brim = _tower_size(settings, filaments)
-    margin = TOWER_GAP
+    margin = TOWER_EDGE
     x0, y0, x1, y1 = box
     xs = _as_list(settings.get("wipe_tower_x")) or ["15"]
     ys = _as_list(settings.get("wipe_tower_y")) or ["220"]
@@ -1604,7 +1708,14 @@ class _Conversion:
                                      lambda i: _plate_centre(i, columns, new_box), new_box)
         except (ValueError, KeyError, IndexError, ET.ParseError):
             return
-        for plate in _clear_prime_towers(settings, new_box, objects, filaments):
+        # the colours are toolheads by now, so these are the tool changes the slicer makes
+        try:
+            xml = self.current(CUSTOM_GCODE) if CUSTOM_GCODE in self.entries else None
+            needs = tower_needs(_spans(self.models, self.model_settings, plate_of,
+                                       heights.layer_events(xml), settings))
+        except (ValueError, KeyError, IndexError, ET.ParseError):
+            needs = None
+        for plate in _clear_prime_towers(settings, new_box, objects, filaments, needs):
             self.report.warnings.append(
                 f"no room for the prime tower on plate {plate + 1}; move an object or the tower in the slicer")
 
