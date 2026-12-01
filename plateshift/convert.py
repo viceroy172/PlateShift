@@ -1203,8 +1203,11 @@ def tower_needs(plate_spans: dict[int, dict]) -> dict[int, tuple[int, float]]:
         if len(spans) < 2:
             continue
         cuts = sorted({v for span in spans.values() for v in (span.low, span.high)})
-        busiest = max((sum(1 for span in spans.values() if span.low <= (a + b) / 2 <= span.high)
-                       for a, b in zip(cuts, cuts[1:])), default=1)
+        # at each height and between them: a colour painted on a flat face (the bottom
+        # of a model printed face down) has no height at all, yet prints a layer
+        heights_ = cuts + [(a + b) / 2 for a, b in zip(cuts, cuts[1:])]
+        busiest = max((sum(1 for span in spans.values() if span.low - 1e-6 <= z <= span.high + 1e-6)
+                       for z in heights_), default=1)
         highs = sorted((span.high for span in spans.values()), reverse=True)
         found[plate] = (max(busiest, 2), max(highs[1], max(span.low for span in spans.values())))
     return found

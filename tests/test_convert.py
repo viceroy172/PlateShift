@@ -769,6 +769,9 @@ class PrimeTowerTests(unittest.TestCase):
                  2: {1: Span(0, 10)}}
         # colours changing at heights only ever change once a layer; the tower stops at the last
         self.assertEqual(tower_needs(spans), {0: (2, 1.7), 1: (3, 30)})
+        # details painted on the face that lies on the bed all print on the first layers
+        flat = {0: {2: Span(0, 19.75), 1: Span(0, 0), 3: Span(0, 0), 4: Span(0, 0)}}
+        self.assertEqual(tower_needs(flat)[0][0], 4)
 
     def test_a_tower_fits_where_the_busiest_layer_allows(self):
         # four 160 mm bookmarks, a colour change at a few heights: the tower fits behind them
