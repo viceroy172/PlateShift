@@ -1338,6 +1338,22 @@ def plate_names(source: Path) -> list[str]:
         return _plate_names(settings)
 
 
+def first_layer_into(profiles: str, first: float) -> str:
+    """objects' own layer heights ("object_id=N|z;h;z;h...") starting with the printer's
+    first layer. orca drops a profile whose first height isn't the print profile's
+    first layer; after it the designer's heights carry on, without a ramp between"""
+    lines = []
+    for line in profiles.splitlines():
+        head, bar, values = line.partition("|")
+        numbers = values.split(";")
+        if bar and len(numbers) >= 4 and abs(_as_float(numbers[1]) - first) > 1e-6:
+            after = [f"{first:f}", numbers[1]] if _as_float(numbers[2]) > first + 1e-6 else []
+            numbers = numbers[:1] + [f"{first:f}"] + after + numbers[2:]
+            line = f"{head}|{';'.join(numbers)}"
+        lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
 MAX_DRAWN = 20   # plates drawn for a project without pictures; big models are slow
 
 
@@ -1592,6 +1608,7 @@ class _Conversion:
             return match.group(1) + tag + (match.group(3) or "")
 
         gone: list[str] = []
+        order_before = prusa.object_order(self.models.get(MAIN_MODEL, ""))
         if MAIN_MODEL in self.models:
             model = self.models[MAIN_MODEL]
             used_before = set(re.findall(r'p:path="/?([^"]+)"', model))
@@ -1619,6 +1636,16 @@ class _Conversion:
                 rels = re.sub(r'[ \t]*<Relationship\b[^>]*Target="/?([^"]+)"[^>]*/>[ \t]*\r?\n?',
                               lambda m: "" if m.group(1) in unused else m.group(0), self.current(MODEL_RELS))
                 self.replacements[MODEL_RELS] = rels.encode("utf-8")
+
+        # layer heights per object go by the objects' order, which dropping changes
+        order_after = prusa.object_order(self.models.get(MAIN_MODEL, ""))
+        number = {n: order_after.index(obj) + 1 for n, obj in enumerate(order_before, start=1)
+                  if obj in order_after}
+        for name, redo in ((prusa.BAMBU_LAYERS, prusa.renumber_profiles),
+                           (prusa.BAMBU_LAYER_RANGES, prusa.renumber_ranges)):
+            if name in self.entries and order_before != order_after:
+                text = redo(self.current(name), number)
+                self.replacements[name] = text.encode("utf-8") if text else None
 
         def files(text: str, new: int) -> str:
             return _PLATE_FILE.sub(lambda m: m.group(1) + str(new), text)
@@ -1726,6 +1753,14 @@ class _Conversion:
 
         self.models[MAIN_MODEL] = _ITEM.sub(shift, self.models[MAIN_MODEL])
         self.touched.add(MAIN_MODEL)
+
+    def fit_layer_profiles(self, settings: dict) -> None:
+        name = prusa.BAMBU_LAYERS
+        if name not in self.entries or self.replacements.get(name, b"") is None:
+            return
+        first = _as_float(settings.get("initial_layer_print_height"), 0.0)
+        if first > 0:
+            self.replacements[name] = first_layer_into(self.current(name), first).encode("utf-8")
 
     def relabel(self, src: dict, settings: dict) -> None:
         # label the file the way the target slicer labels its own projects. flash studio
@@ -1934,6 +1969,7 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         job.clear_prime_towers(settings, new_box, plate_of, plate_count, max(plan.merge))
         if found:   # after the towers have settled, the pauses park over them
             job.write_pauses(found, plan, settings, _tower_parks(settings, plate_count, max(plan.merge)))
+        job.fit_layer_profiles(settings)
         job.relabel(src, settings)
         job.check_fit(settings, new_box, plate_of, plate_count)
         job.drop_gcode()

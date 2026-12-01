@@ -15,8 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from make_project import bambu_settings, write_project  # noqa: E402
 from test_convert import MACHINE, make_profiles, read  # noqa: E402
 
-from plateshift.convert import (ConversionError, convert, parse_plates, plate_names,  # noqa: E402
-                                plate_output)
+from plateshift.convert import (ConversionError, convert, first_layer_into, parse_plates,  # noqa: E402
+                                plate_names, plate_output)
 from plateshift.printers import Target  # noqa: E402
 from plateshift.profiles import ProfileLibrary  # noqa: E402
 
@@ -55,6 +55,35 @@ class PlateChoiceTests(unittest.TestCase):
                        + "".join(f'  <plate>\n    <metadata key="index" value="{i}"/>\n  </plate>\n'
                                  for i in range(1, 5)) + "</config>\n")
         self.out = self.tmp / "out.3mf"
+
+    def test_layer_heights_stay_with_their_objects(self):
+        # bambu numbers objects as the build lists them; dropping plates renumbers them
+        with zipfile.ZipFile(self.src, "a") as z:
+            z.writestr("Metadata/layer_heights_profile.txt",
+                       "".join(f"object_id={i}|0.0;0.{i};5.0;0.{i}\n" for i in range(1, 5)))
+            z.writestr("Metadata/layer_config_ranges.xml",
+                       '<?xml version="1.0" encoding="utf-8"?>\n<objects>\n <object id="4">\n'
+                       '  <range min_z="1" max_z="2">\n   <option opt_key="layer_height">0.1</option>\n'
+                       '  </range>\n </object>\n</objects>\n')
+        convert(self.src, self.out, TARGET, self.lib, plates=[2, 4])
+        self.assertEqual(read(self.out, "Metadata/layer_heights_profile.txt"),
+                         "object_id=1|0.0;0.2;5.0;0.2\nobject_id=2|0.0;0.4;5.0;0.4\n")
+        self.assertIn('<object id="2">', read(self.out, "Metadata/layer_config_ranges.xml"))
+        # a plate without any loses the file
+        convert(self.src, self.out, TARGET, self.lib, plates=[1])
+        self.assertFalse(self.has("Metadata/layer_config_ranges.xml"))
+
+    def test_layer_heights_start_with_the_printers_first_layer(self):
+        # orca ignores a profile whose first height isn't the first layer's
+        self.assertEqual(first_layer_into("object_id=1|0;0.2;5;0.2;6;0.1\n", 0.25),
+                         "object_id=1|0;0.250000;0.250000;0.2;5;0.2;6;0.1\n")
+        self.assertEqual(first_layer_into("object_id=1|0;0.2;0.1;0.3\n", 0.25),
+                         "object_id=1|0;0.250000;0.1;0.3\n")
+        self.assertEqual(first_layer_into("object_id=1|0;0.25;5;0.2\n", 0.25), "object_id=1|0;0.25;5;0.2\n")
+
+    def has(self, name: str) -> bool:
+        with zipfile.ZipFile(self.out) as z:
+            return name in z.namelist()
 
     def test_keeps_chosen_plates_renumbered_and_placed(self):
         report = convert(self.src, self.out, TARGET, self.lib, plates=[2, 4])

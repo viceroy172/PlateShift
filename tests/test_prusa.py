@@ -193,12 +193,43 @@ class ConvertTests(unittest.TestCase):
         analyse(src, TARGET, self.lib)
         self.assertEqual(len(list((self.tmp / "cache").glob("*.3mf"))), 1)
 
-    def test_variable_layer_heights_are_mentioned(self):
-        src = write_prusa_project(self.tmp / "Layers.3mf")
-        with zipfile.ZipFile(src, "a") as z:
-            z.writestr(prusa.LAYERS, "object_id=1|0;0.2;10;0.1\n")
+    def layered(self, profiles: str, ranges: str | None = None) -> Path:
+        """the test project with the plain object first in the build"""
+        src = write_prusa_project(self.tmp / "made.3mf")
+        out = self.tmp / "Layers.3mf"
+        with zipfile.ZipFile(src) as zin, zipfile.ZipFile(out, "w") as z:
+            for name in zin.namelist():
+                data = zin.read(name)
+                if name == "3D/3dmodel.model":
+                    text = data.decode()
+                    first = re.search(r'<item objectid="1"[^>]*/>', text).group(0)
+                    text = text.replace(first, "").replace("</build>", first + "</build>")
+                    data = text.encode()
+                z.writestr(name, data)
+            z.writestr(prusa.LAYERS, profiles)
+            if ranges:
+                z.writestr(prusa.LAYER_RANGES, ranges)
+        return out
+
+    def test_variable_layer_heights_come_across(self):
+        src = self.layered("object_id=1|0.000000;0.200000;10.000000;0.100000\n"
+                           "object_id=2|0.000000;0.300000;10.000000;0.300000\n",
+                           '<?xml version="1.0" encoding="utf-8"?>\n<objects>\n <object id="1">\n'
+                           '  <range min_z="2" max_z="4">\n   <option opt_key="layer_height">0.1</option>\n'
+                           '   <option opt_key="perimeters">5</option>\n'
+                           '   <option opt_key="gcode_comments">1</option>\n  </range>\n </object>\n</objects>\n')
         report = convert(src, self.tmp / "out.3mf", TARGET, self.lib)
-        self.assertIn("own layer heights", " ".join(report.warnings))
+        self.assertNotIn("layer heights", " ".join(report.warnings))
+        # orca numbers objects as the build uses them: the plain one comes first now
+        profiles = read(self.tmp / "out.3mf", "Metadata/layer_heights_profile.txt")
+        self.assertEqual(profiles, "object_id=1|0.000000;0.300000;10.000000;0.300000\n"
+                                   "object_id=2|0.000000;0.200000;10.000000;0.100000\n")
+        ranges = read(self.tmp / "out.3mf", "Metadata/layer_config_ranges.xml")
+        self.assertIn('<object id="2">', ranges)
+        self.assertIn('<range min_z="2" max_z="4">', ranges)
+        self.assertIn('<option opt_key="layer_height">0.1</option>', ranges)
+        self.assertIn('<option opt_key="wall_loops">5</option>', ranges)
+        self.assertNotIn("gcode_comments", ranges)   # nothing orca would choke on
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ import re
 import tempfile
 import zipfile
 from pathlib import Path
-from xml.sax.saxutils import quoteattr, unescape
+from xml.sax.saxutils import escape, quoteattr, unescape
 
 CONFIG = "Metadata/Slic3r_PE.config"
 MODEL_CONFIG = "Metadata/Slic3r_PE_model.config"
@@ -335,9 +335,10 @@ def _metadata(key: str, value) -> str:
     return f"<metadata key={_q(key)} value={_q(str(value))}/>"
 
 
-def _rebuild_model(model: bytes, objects: dict[str, dict], beds: Beds | None = None
-                   ) -> tuple[bytes, str, dict[int, int]]:
-    """(the main model, bambu's model_settings.config, prusaslicer bed -> plate, 0-based)"""
+def _rebuild_model(model: bytes, objects: dict[str, dict], beds: Beds | None = None,
+                   ids: dict[str, str] | None = None) -> tuple[bytes, str, dict[int, int]]:
+    """(the main model, bambu's model_settings.config, prusaslicer bed -> plate, 0-based).
+    ids, if given, gets each prusaslicer object id -> the new one"""
     for old, new in PAINT:
         model = model.replace(old, new)
     resources, settings, new_id = [], [], {}
@@ -383,6 +384,8 @@ def _rebuild_model(model: bytes, objects: dict[str, dict], beds: Beds | None = N
             lines.insert(2, _metadata(key, value))
         lines.append("</object>")
         new_id[oid] = str(pid)
+        if ids is not None:
+            ids[oid] = str(pid)
         settings.append("\n".join(lines).replace("{id}", str(pid)))
 
     # the build: items now point at the new ids; each is an instance on the plate made
@@ -484,6 +487,61 @@ def _wipe_towers(text: str) -> dict[int, tuple[str, str]]:
     return found
 
 
+# --- layer heights per object -------------------------------------------------
+
+BAMBU_LAYERS = "Metadata/layer_heights_profile.txt"
+BAMBU_LAYER_RANGES = "Metadata/layer_config_ranges.xml"
+_PROFILE = re.compile(r"^object_id=(\d+)\|(.*)$", re.MULTILINE)
+_RANGE_OBJECT = re.compile(r'<object\b[^>]*\bid="(\d+)"[^>]*>(.*?)</object>', re.S)
+_RANGE = re.compile(r"<range\b([^>]*)>(.*?)</range>", re.S)
+_OPTION = re.compile(r'<option\b[^>]*\bopt_key="([^"]+)"[^>]*>([^<]*)</option>')
+# kept in a height range as they are: the same name and meaning in orca
+RANGE_KEYS = ("layer_height", "extruder")
+
+
+def object_order(model: str) -> list[str]:
+    """object ids in the order bambu studio and orca number them for per-object files
+    like the layer heights: as the build first uses each"""
+    order: list[str] = []
+    for m in re.finditer(r'<item\b[^>]*?\bobjectid="([^"]+)"', model):
+        if m.group(1) not in order:
+            order.append(m.group(1))
+    return order
+
+
+def renumber_profiles(text: str, number: dict[int, int]) -> str | None:
+    """layer height profiles ("object_id=N|z;h;...") with each object's number changed;
+    objects not in number are left out. None if none are left"""
+    lines = [f"object_id={number[int(m.group(1))]}|{m.group(2).strip()}" for m in _PROFILE.finditer(text)
+             if int(m.group(1)) in number]
+    return "\n".join(sorted(lines, key=lambda line: int(line[10:line.index("|")]))) + "\n" if lines else None
+
+
+def renumber_ranges(text: str, number: dict[int, int], translate: bool = False) -> str | None:
+    """height ranges with their own settings, with each object's number changed; from
+    prusaslicer (translate) the settings are renamed for orca and ones it lacks left out"""
+    objects = []
+    for m in _RANGE_OBJECT.finditer(text):
+        if int(m.group(1)) not in number:
+            continue
+        ranges = []
+        for r in _RANGE.finditer(m.group(2)):
+            options = {k: unescape(v) for k, v in _OPTION.findall(r.group(2))}
+            if translate:
+                options = {**{k: v for k, v in options.items() if k in RANGE_KEYS}, **_orca_settings(options)}
+            a = _xml_attrs(r.group(1))
+            lines = [f'  <range min_z={_q(a.get("min_z", "0"))} max_z={_q(a.get("max_z", "0"))}>']
+            lines += [f"   <option opt_key={_q(k)}>{escape(v)}</option>" for k, v in options.items()]
+            ranges.append("\n".join(lines + ["  </range>"]))
+        if ranges:
+            objects.append((number[int(m.group(1))], f' <object id="{number[int(m.group(1))]}">\n'
+                            + "\n".join(ranges) + "\n </object>"))
+    if not objects:
+        return None
+    return ('<?xml version="1.0" encoding="utf-8"?>\n<objects>\n'
+            + "\n".join(text for _, text in sorted(objects)) + "\n</objects>\n")
+
+
 # --- the whole file ------------------------------------------------------------
 
 def translate(zin: zipfile.ZipFile, target: Path) -> list[str]:
@@ -492,13 +550,21 @@ def translate(zin: zipfile.ZipFile, target: Path) -> list[str]:
     config = read_config(zin.read(CONFIG).decode("utf-8", "replace"))
     objects = model_config(zin.read(MODEL_CONFIG).decode("utf-8", "replace")) if MODEL_CONFIG in names else {}
     beds = Beds(split(config.get("bed_shape", "")))
-    model, model_settings, plate_of = _rebuild_model(zin.read(MAIN_MODEL), objects, beds)
+    ids: dict[str, str] = {}
+    original = zin.read(MAIN_MODEL)
+    model, model_settings, plate_of = _rebuild_model(original, objects, beds, ids)
     towers = _wipe_towers(zin.read(WIPE_TOWER).decode("utf-8", "replace")) if WIPE_TOWER in names else {}
     default = towers.get(0) or (config.get("wipe_tower_x"), config.get("wipe_tower_y"))
     settings = project_settings(config, [towers.get(bed, default) for bed in sorted(plate_of)] or [default])
     notes = []
-    if LAYERS in names or LAYER_RANGES in names:
-        notes.append("the project's own layer heights per object weren't carried over")
+    # prusaslicer numbers objects in the order they're listed, orca as the build uses them
+    order = object_order(model.decode("utf-8", "replace"))
+    listed = [_attrs(m.group(1)).get("id", "") for m in _OBJECT.finditer(original)]
+    number = {n: order.index(ids[oid]) + 1 for n, oid in enumerate(listed, start=1)
+              if oid in ids and ids[oid] in order}
+    layers = renumber_profiles(zin.read(LAYERS).decode("utf-8", "replace"), number) if LAYERS in names else None
+    ranges = (renumber_ranges(zin.read(LAYER_RANGES).decode("utf-8", "replace"), number, translate=True)
+              if LAYER_RANGES in names else None)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as out:
         for name in ("[Content_Types].xml", "_rels/.rels"):
             if name in names:
@@ -506,6 +572,10 @@ def translate(zin: zipfile.ZipFile, target: Path) -> list[str]:
         out.writestr(MAIN_MODEL, model)
         out.writestr("Metadata/project_settings.config", json.dumps(settings, indent=4))
         out.writestr("Metadata/model_settings.config", model_settings)
+        if layers:
+            out.writestr(BAMBU_LAYERS, layers)
+        if ranges:
+            out.writestr(BAMBU_LAYER_RANGES, ranges)
         if CUSTOM_GCODE in names:
             xml = _custom_gcode(zin.read(CUSTOM_GCODE).decode("utf-8", "replace"), plate_of)
             if xml:
