@@ -1,7 +1,7 @@
 # PlateShift
 
-Convert 3MF projects from Bambu Studio and MakerWorld, or PrusaSlicer and Printables,
-so they open ready to print on another printer, entirely on your own PC. PlateShift never uses the internet: it
+Convert 3MF projects from Bambu Studio and MakerWorld, PrusaSlicer and Printables, or
+Creality Cloud, so they open ready to print on another printer, entirely on your own PC. PlateShift never uses the internet: it
 reads the printer profiles your slicer already installed and rewrites the project
 file locally.
 
@@ -25,8 +25,8 @@ file locally.
   height carry over; speeds and accelerations come from your printer's own profile.
 - **Checked before you print.** An optional test slice proves the result slices and
   reports print time, filament weight and cost.
-- **MakerWorld and Printables.** Bambu Studio projects and PrusaSlicer projects both
-  convert, painted colours, parts and colour changes by height included.
+- **MakerWorld, Printables and Creality Cloud.** Bambu Studio, PrusaSlicer and Creality
+  Print projects all convert, painted colours, parts and colour changes by height included.
 - **Many printers.** Flashforge, Creality and the Snapmaker U1 out of the box, and
   **Add printer…** for anything else your slicers have profiles for.
 
@@ -160,6 +160,11 @@ colours and colour changes by height, and the project's picture. A PrusaSlicer 2
 project with several beds becomes a project with a plate per bed. The PrusaSlicer
 file must be a project (saved with **File → Save Project**), not just a model.
 
+**Creality Cloud projects** (Creality Print 5 and later) convert the same way. Objects
+the designer left beside the bed, on no plate, stay there. When the project was made
+for a bigger bed than yours, each plate's objects are slid back on together where they
+fit, keeping the designer's layout.
+
 **Window:** run `PlateShift.exe` on Windows, `PlateShift.app` on macOS, or
 `./plateshift.sh` on Linux (`PlateShift.bat` on Windows when running from source).
 Pick the printer's brand and model, then choose files or drop them on the window.
@@ -193,7 +198,10 @@ with PLA, not with PETG). Tested on the Creator 5 Pro and the K1 Max.
 
 Projects with more than one plate get a tick per plate: untick the ones you don't
 want and the rest are renumbered from 1. Tick **One file per plate** to save each
-plate as its own project (`Model - C5P - plate 2.3mf`). The enlarged plate pictures
+plate as its own project (`Model - C5P - plate 2.3mf`). When a project has more colours
+than your printer has toolheads, the colours follow the plates you tick: a project with a
+plate per colour gets each plate in its own colour, and colours printed only on unticked
+plates say *other plates*. Toolheads you set by hand stay as you set them. The enlarged plate pictures
 have a *Convert this plate* tick too, so you can choose while you look.
 
 Every dropdown takes type-ahead: type the first letters of an entry (or of any word in
@@ -374,7 +382,7 @@ The tests build small Bambu-style projects in code. One extra test runs against
 the real Flashforge presets when Flash Studio or OrcaSlicer is installed.
 
 PlateShift is not affiliated with Bambu Lab, MakerWorld, Prusa Research, Printables,
-Flashforge, Creality or Snapmaker.
+Creality Cloud, Flashforge, Creality or Snapmaker.
 
 ## Contact
 
