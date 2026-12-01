@@ -1,0 +1,43 @@
+name: windows
+
+# builds PlateShift.exe on github's machines, so a release's exe can be traced back
+# to the source it was built from (code signing needs that)
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # 3.11, as the exe has always been built with (tk comes with it)
+          python-version: "3.11"
+      - name: build the exe
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install --quiet pyinstaller
+          cmd /c build_exe.bat
+          if (-not (Test-Path dist\PlateShift.exe)) { throw "no exe was built" }
+      - name: the exe runs
+        shell: pwsh
+        run: |
+          $version = (& dist\PlateShift.exe --version | Out-String).Trim()
+          Write-Output $version
+          $details = (Get-Item dist\PlateShift.exe).VersionInfo
+          if ($details.ProductName -ne "PlateShift" -or -not $version.Contains($details.ProductVersion)) {
+            throw "file details don't match: $($details.ProductName) $($details.ProductVersion)"
+          }
+          (Get-FileHash dist\PlateShift.exe -Algorithm SHA256).Hash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PlateShift-windows
+          path: dist/PlateShift.exe
+          if-no-files-found: error
