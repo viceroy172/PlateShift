@@ -129,6 +129,15 @@ def _outline(objects, key, matrix, depth=0):
     return pts
 
 
+def plate_for(plate_of: dict, oid: str, instance: int) -> int | None:
+    """the plate an instance is on, or None for one left beside the plates. a project
+    that lists no instances at all has everything on plate 1"""
+    plate = plate_of.get((oid, str(instance)))
+    if plate is None:
+        return None if plate_of else 0
+    return plate
+
+
 def _parse_all(model_files: dict[str, str]) -> dict:
     objects = {}
     for path, xml in model_files.items():
@@ -136,20 +145,25 @@ def _parse_all(model_files: dict[str, str]) -> dict:
     return objects
 
 
-def _items(model_files: dict[str, str], main_path: str, plate_of: dict, objects: dict | None = None):
-    """(object id, plate, matrix, corner points) for every build item"""
+def _items(model_files: dict[str, str], main_path: str, plate_of: dict, objects: dict | None = None,
+           numbered: bool = False):
+    """(object id, plate, matrix, corner points) for every build item on a plate;
+    numbered: with the item's place among all the build items first"""
     if objects is None:
         objects = _parse_all(model_files)
     seen: dict[str, int] = {}
-    for m in _ITEM.finditer(model_files[main_path]):
+    for index, m in enumerate(_ITEM.finditer(model_files[main_path])):
         a = dict(_ATTR.findall(m.group(1)))
         oid = a.get("objectid", "")
         instance = seen.get(oid, 0)
         seen[oid] = instance + 1
         matrix = _matrix(a.get("transform"))
+        plate = plate_for(plate_of, oid, instance)
+        if plate is None:       # beside the plates, where the designer left it
+            continue
         pts = _points(objects, (main_path, oid), matrix)
         if pts:
-            yield oid, plate_of.get((oid, str(instance)), 0), matrix, pts
+            yield (index, oid, plate, matrix, pts) if numbered else (oid, plate, matrix, pts)
 
 
 def footprints(model_files: dict[str, str], main_path: str, plate_of: dict, plate_centre,
@@ -183,3 +197,41 @@ def check(model_files: dict[str, str], main_path: str, plate_of: dict, plate_cen
         if height and max(zs) - min(zs) > height + 0.5:
             warnings.append(f"{name} is {max(zs) - min(zs):.0f} mm tall, the printer takes {height:.0f} mm")
     return warnings
+
+
+def plate_shifts(model_files: dict[str, str], main_path: str, plate_of: dict, plate_centre,
+                 box, margin: float = 3.0) -> dict[int, tuple[float, float]]:
+    """build item number -> (dx, dy) that brings everything on a plate inside the bed
+    together, keeping the designer's layout. a plate whose objects together are too
+    big for the bed is left alone"""
+    objects = _parse_all(model_files)
+    groups: dict[int, list] = {}
+    for index, oid, plate, matrix, pts in _items(model_files, main_path, plate_of, objects, numbered=True):
+        flat = _outline(objects, (main_path, oid), matrix) or [p[:2] for p in pts]
+        groups.setdefault(plate, []).append((index, flat))
+    shifts = {}
+    for plate, members in groups.items():
+        cx, cy = plate_centre(plate)
+        xs = [x for _, flat in members for x, _ in flat]
+        ys = [y for _, flat in members for _, y in flat]
+        # the plate's objects in bed coordinates
+        lo_x = min(xs) - cx + (box[0] + box[2]) / 2
+        hi_x = max(xs) - cx + (box[0] + box[2]) / 2
+        lo_y = min(ys) - cy + (box[1] + box[3]) / 2
+        hi_y = max(ys) - cy + (box[1] + box[3]) / 2
+        move = []
+        for lo, hi, start, end in ((lo_x, hi_x, box[0], box[2]), (lo_y, hi_y, box[1], box[3])):
+            slack = (end - start) - (hi - lo)
+            if slack < 0:
+                break
+            edge = min(margin, slack / 2)
+            if lo < start:
+                move.append(start + edge - lo)
+            elif hi > end:
+                move.append(end - edge - hi)
+            else:
+                move.append(0.0)
+        if len(move) == 2 and (abs(move[0]) > 1e-6 or abs(move[1]) > 1e-6):
+            for index, _ in members:
+                shifts[index] = (move[0], move[1])
+    return shifts

@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 
 from . import paint
-from .fit import _ATTR, _ITEM, _compose, _matrix
+from .fit import _ATTR, _ITEM, _compose, _matrix, plate_for
 
 EPS = 1e-4
 _PLAIN = frozenset({0})
@@ -139,7 +139,9 @@ def spans(model_files: dict[str, str], main_path: str, model_settings: str | Non
         oid = a.get("objectid", "")
         instance = seen.get(oid, 0)
         seen[oid] = instance + 1
-        plate = plate_of.get((oid, str(instance)), 0)
+        plate = plate_for(plate_of, oid, instance)
+        if plate is None:
+            continue
         item = _matrix(a.get("transform"))
         pieces = []
         default = obj_filament.get(oid, 1)

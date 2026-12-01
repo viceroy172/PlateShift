@@ -625,6 +625,56 @@ def _swap_merge(zin: zipfile.ZipFile, settings: dict, filaments: list[SourceFila
             for f in filaments]
 
 
+def _plate_colours(zin: zipfile.ZipFile, settings: dict, keep: list[int]) -> set[int]:
+    """the filaments printed on the kept plates (0-based)"""
+    names = zin.namelist()
+    if MAIN_MODEL not in names:
+        return set()
+    model_settings = zin.read(MODEL_SETTINGS).decode("utf-8", "replace") if MODEL_SETTINGS in names else None
+    models = {n: zin.read(n).decode("utf-8", "replace") for n in _model_entries(zin)}
+    events = heights.layer_events(zin.read(CUSTOM_GCODE).decode("utf-8", "replace")
+                                  if CUSTOM_GCODE in names else None)
+    plate_of, _ = _plate_of_instances(model_settings)
+    found = _spans(models, model_settings, plate_of, events, settings)
+    on = set()
+    for plate in keep:
+        on |= set(found.get(plate, {}))
+    if on:
+        # wall and infill filament numbers give way to each part's own filament;
+        # supports come from their own whichever plate they're on
+        for key in ("support_filament", "support_interface_filament"):
+            n = int(_as_float(settings.get(key), 0))
+            if n:
+                on.add(n)
+    return on
+
+
+def _plan_for_plates(plan: Plan, zin: zipfile.ZipFile, settings: dict, plates: list[int] | None,
+                     toolheads: int) -> Plan:
+    """with too many colours for the toolheads, plates printed on their own only need
+    their own colours: a project with a plate per colour gets each one right. only
+    when the toolheads were matched automatically; a layout chosen by hand stays"""
+    if not plates or len([f for f in plan.filaments if f.used]) <= toolheads:
+        return plan
+    if plan.merge != auto_merge(plan.filaments, toolheads):
+        return plan
+    model_settings = (zin.read(MODEL_SETTINGS).decode("utf-8", "replace")
+                      if MODEL_SETTINGS in zin.namelist() else None)
+    keep = _kept_plates(plates, _plate_of_instances(model_settings)[1])
+    if keep is None:
+        return plan
+    try:
+        on = _plate_colours(zin, settings, keep)
+    except Exception:   # an odd file just keeps the whole project's layout
+        return plan
+    if not on:
+        return plan
+    filaments = [dataclasses.replace(f, used=f.used and f.index in on) for f in plan.filaments]
+    new = Plan(filaments, auto_merge(filaments, toolheads), {}, plan.candidates)
+    fill_presets(new)
+    return new
+
+
 # --- the new project settings ----------------------------------------------
 
 def _slots(plan: Plan, target: Target, lib: ProfileLibrary, overrides: dict[int, str],
@@ -653,7 +703,8 @@ def _slots(plan: Plan, target: Target, lib: ProfileLibrary, overrides: dict[int,
             colour = new
         chosen.append(profile)
         report.slots.append(SlotMapping(t, colour, lead.name or "(unnamed)", lead.type,
-                                        profile["name"], note, [f.index for f in group]))
+                                        profile["name"], note,
+                                        [f.index for f in group if f.used] or [f.index for f in group]))
     return chosen, reps
 
 
@@ -950,7 +1001,8 @@ def _move_build_items(model_xml: str, plate_of: dict, plate_count: int,
         transform = attrs.get("transform")
         if not transform:
             return tag
-        plate = plate_of.get((obj, str(instance)), 0)
+        # one left beside the plates moves with plate 1
+        plate = fit.plate_for(plate_of, obj, instance) or 0
         ox, oy = _plate_centre(plate, columns, old_box)
         nx, ny = _plate_centre(plate, columns, new_box)
         numbers = transform.split()
@@ -1359,7 +1411,7 @@ class _Conversion:
             obj = attrs.get("objectid", "")
             old = seen.get(obj, 0)
             seen[obj] = old + 1
-            plate = plate_of.get((obj, str(old)), 0)
+            plate = fit.plate_for(plate_of, obj, old)
             if plate not in renumber:
                 return ""
             new = kept.get(obj, 0)
@@ -1476,9 +1528,41 @@ class _Conversion:
             self.models[MAIN_MODEL], self.report.moved_objects = _move_build_items(
                 self.models[MAIN_MODEL], plate_of, plate_count, old_box, new_box)
             self.touched.add(MAIN_MODEL)
+        self.nudge_inside(new_box, plate_of, plate_count)
         if (new_box[2] - new_box[0] < old_box[2] - old_box[0]
                 or new_box[3] - new_box[1] < old_box[3] - old_box[1]):
             self.report.warnings.append("the new bed is smaller than the original; check that every object fits")
+
+    def nudge_inside(self, new_box, plate_of, plate_count) -> None:
+        """objects the designer put near the edge of a bigger bed hang off a smaller
+        one; slide each plate's objects back on together when they fit"""
+        columns = _plate_columns(plate_count)
+        try:
+            shifts = fit.plate_shifts(self.models, MAIN_MODEL, plate_of,
+                                      lambda i: _plate_centre(i, columns, new_box), new_box)
+        except (ValueError, KeyError, IndexError, ET.ParseError):
+            return
+        if not shifts:
+            return
+        count = -1
+
+        def shift(match: re.Match) -> str:
+            nonlocal count
+            count += 1
+            tag = match.group(0)
+            if count not in shifts:
+                return tag
+            transform = dict(_ATTR.findall(tag)).get("transform", "")
+            numbers = transform.split()
+            if len(numbers) != 12:
+                return tag
+            dx, dy = shifts[count]
+            numbers[9] = repr(float(numbers[9]) + dx)
+            numbers[10] = repr(float(numbers[10]) + dy)
+            return tag.replace(f'transform="{transform}"', f'transform="{" ".join(numbers)}"')
+
+        self.models[MAIN_MODEL] = _ITEM.sub(shift, self.models[MAIN_MODEL])
+        self.touched.add(MAIN_MODEL)
 
     def relabel(self, src: dict, settings: dict) -> None:
         # label the file the way the target slicer labels its own projects. flash studio
@@ -1649,7 +1733,8 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
             raise ConversionError(
                 f"{source.name} is already set up for the {target.label}. "
                 "Open it in your slicer directly; there is nothing to convert.")
-        plan = with_merge(plan or analyse(source, target, lib), merge)
+        plan = _plan_for_plates(with_merge(plan or analyse(source, target, lib), merge),
+                                zin, src, plates, target.toolheads)
         if max(plan.merge) > target.toolheads:
             raise ConversionError(
                 f"This project uses {len(plan.filaments)} filaments and the {target.label} has "

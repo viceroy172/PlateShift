@@ -826,6 +826,76 @@ class ChooseFilamentTests(unittest.TestCase):
         self.assertEqual(self.pick("Bambu PLA Matte @BBL X1C"), "Flashforge PLA Matte @FF AD5X")
 
 
+
+def _items(path: Path) -> list[tuple[str, float, float]]:
+    out = []
+    for obj, t in re.findall(r'<item objectid="(\d+)" transform="([^"]+)"', read(path, "3D/3dmodel.model")):
+        n = t.split()
+        out.append((obj, round(float(n[9]), 3), round(float(n[10]), 3)))
+    return out
+
+
+class LayoutTests(unittest.TestCase):
+    """objects beside the plates, objects near the edge of a bigger bed, and
+    colours planned for the plates kept"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.lib = ProfileLibrary(make_profiles(self.tmp / "profiles"), "Testvendor")
+
+    def test_an_object_beside_the_plates_stays_there(self):
+        src = write_project(self.tmp / "in.3mf", bambu_settings(), [[(128, 128)], [(700, 128)]])
+        # the second cube is on no plate, as a spare the designer left beside the bed
+        settings = read(src, "Metadata/model_settings.config")
+        _replace_entry(src, "Metadata/model_settings.config",
+                       re.sub(r'<plate><metadata key="plater_id" value="2"/>.*?</plate>', "", settings).encode())
+        report = convert(src, self.tmp / "out.3mf", TARGET, self.lib)
+        self.assertFalse([w for w in report.warnings if "sticks out" in w], report.warnings)
+        self.assertEqual(_items(self.tmp / "out.3mf"), [("1", 128, 128), ("2", 700, 128)])
+
+    def test_objects_near_the_edge_of_a_bigger_bed_are_slid_back_on(self):
+        # a 350 mm bed (k2 plus); two cubes against its left edge, 20 mm apart
+        src = write_project(self.tmp / "in.3mf", bambu_settings(bed=350), [[(5, 100), (35, 200)]], size=20)
+        report = convert(src, self.tmp / "out.3mf", TARGET, self.lib)
+        self.assertFalse([w for w in report.warnings if "sticks out" in w], report.warnings)
+        # centred on the 256 bed they'd start at 5 - 47 = -42; both move 45 mm together
+        self.assertEqual(_items(self.tmp / "out.3mf"), [("1", 3, 53), ("2", 33, 153)])
+
+    def test_a_plate_too_full_for_the_bed_is_left_alone(self):
+        src = write_project(self.tmp / "in.3mf", bambu_settings(bed=350), [[(5, 100), (320, 100)]], size=20)
+        report = convert(src, self.tmp / "out.3mf", TARGET, self.lib)
+        self.assertEqual(len([w for w in report.warnings if "sticks out" in w]), 2, report.warnings)
+        self.assertEqual(_items(self.tmp / "out.3mf"), [("1", -42, 53), ("2", 273, 53)])
+
+    def _plate_per_colour(self) -> Path:
+        # six colours, a plate each: more colours than the four toolheads
+        colours = ["#000000", "#FF0000", "#00FF00", "#0000FF", "#FFFF00", "#FF00FF"]
+        settings = bambu_settings(filament_settings_id=["Generic PLA @BBL X1C"] * 6,
+                                  filament_type=["PLA"] * 6, filament_colour=colours,
+                                  nozzle_temperature=["220"] * 6)
+        src = write_project(self.tmp / "in.3mf", settings, [[(128, 128)] for _ in colours])
+        model_settings = re.sub(r'(<object id="(\d+)"><metadata key="extruder" value=")\d+',
+                                lambda m: m.group(1) + m.group(2), read(src, "Metadata/model_settings.config"))
+        _replace_entry(src, "Metadata/model_settings.config", model_settings.encode())
+        return src
+
+    def test_a_plate_on_its_own_gets_its_own_colours(self):
+        src = self._plate_per_colour()
+        report = convert(src, self.tmp / "out.3mf", TARGET, self.lib, plates=[5])
+        self.assertEqual([(s.slot, s.colour, s.sources) for s in report.slots], [(1, "#FFFF00", [5])])
+        s = json.loads(read(self.tmp / "out.3mf", "Metadata/project_settings.config"))
+        self.assertEqual(s["filament_colour"], ["#FFFF00"])
+
+    def test_all_plates_or_a_hand_made_layout_keep_the_whole_projects_colours(self):
+        src = self._plate_per_colour()
+        whole = convert(src, self.tmp / "all.3mf", TARGET, self.lib)
+        self.assertEqual(len(whole.slots), 4)
+        by_hand = [1, 2, 3, 4, 4, 4]
+        report = convert(src, self.tmp / "one.3mf", TARGET, self.lib, plates=[5], merge=by_hand)
+        self.assertEqual(len(report.slots), 4)
+        self.assertEqual(report.slots[3].sources, [4, 5, 6])
+
 if __name__ == "__main__":
     unittest.main()
 

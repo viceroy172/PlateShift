@@ -905,7 +905,7 @@ class App:
         tk.Label(band, image=self.icons[32], bg=BRAND_DARK).pack(side="left")
         tk.Label(band, text="PlateShift", font=ui_font(13, "bold"), fg=BRAND_TEXT, bg=BRAND_DARK).pack(
             side="left", padx=(8, 0))
-        tk.Label(band, text="MakerWorld and Printables projects for your own printer · "
+        tk.Label(band, text="MakerWorld, Printables and Creality Cloud projects for your own printer · "
                             "everything stays on this computer",
                  fg=BRAND_MUTED, bg=BRAND_DARK, font=ui_font(9)).pack(side="left", padx=(12, 0))
         tk.Frame(root, bg=BRAND_BLUE, height=2).pack(fill="x")  # a thin blue rule under it
@@ -928,8 +928,8 @@ class App:
         box = ttk.Frame(win, padding=(24, 16))
         box.pack(fill="both", expand=True)
         ttk.Label(box, wraplength=380, justify="left",
-                  text="Converts 3MF projects from Bambu Studio, MakerWorld, PrusaSlicer and Printables so "
-                       "they open ready to print on another printer. Everything happens on this computer; "
+                  text="Converts 3MF projects from Bambu Studio, MakerWorld, PrusaSlicer, Printables and Creality "
+                       "Cloud so they open ready to print on another printer. Everything happens on this computer; "
                        "nothing is sent anywhere.").pack(
             anchor="w")
         link = tk.Label(box, text=REPO_URL, fg="#0b5cad", cursor="hand2", font=ui_font(10, "underline"),
@@ -939,7 +939,7 @@ class App:
         ttk.Label(box, wraplength=380, justify="left", foreground=MUTED,
                   text="Source code, help and new versions are on GitHub. Free software under the GNU AGPL "
                        "v3 or later. Not affiliated with Bambu Lab, MakerWorld, Prusa Research, Printables, "
-                       "Flashforge or Creality.").pack(
+                       "Flashforge, Creality or Snapmaker.").pack(
             anchor="w", pady=(10, 0))
         buttons = ttk.Frame(box)
         buttons.pack(fill="x", pady=(14, 0))
@@ -999,7 +999,7 @@ class App:
             anchor="w", pady=(4, 0))
         ttk.Label(box, foreground=MUTED, wraplength=440, justify="left",
                   text=f"Watches {integration.downloads_folder()}. When a 3MF file finishes downloading, "
-                       "for example from MakerWorld or Printables, PlateShift comes forward with it ready to "
+                       "for example from MakerWorld, Printables or Creality Cloud, PlateShift comes forward with it ready to "
                        "convert.").pack(
             anchor="w", pady=(2, 0))
 
