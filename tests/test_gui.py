@@ -4,6 +4,7 @@ import json
 import shutil
 import sys
 import tempfile
+import re
 import time
 import unittest
 import zipfile
@@ -345,6 +346,69 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: not app.busy and app.last_output is not None)
         made = sorted(p.name for p in self.tmp.glob("three - Four - plate *.3mf"))
         self.assertEqual(made, ["three - Four - plate 2.3mf", "three - Four - plate 3.3mf"])
+
+    def plate_per_colour(self) -> Path:
+        # six colours, a plate each: more colours than four toolheads
+        colours = ["#000000", "#FF0000", "#00FF00", "#0000FF", "#FFFF00", "#FF00FF"]
+        settings = bambu_settings(filament_type=["PLA"] * 6, filament_colour=colours,
+                                  filament_settings_id=["Bambu PLA Basic @BBL X1C"] * 6)
+        step = 256 * 1.2
+        src = write_project(self.tmp / "plates.3mf", settings,
+                            [[(128 + step * (i % 3), 128 - step * (i // 3))] for i in range(6)])
+        with zipfile.ZipFile(src) as z:
+            entries = {n: z.read(n) for n in z.namelist()}
+        entries["Metadata/model_settings.config"] = re.sub(
+            r'(<object id="(\d+)"><metadata key="extruder" value=")\d+', lambda m: m.group(1) + m.group(2),
+            entries["Metadata/model_settings.config"].decode()).encode()
+        with zipfile.ZipFile(src, "w") as z:
+            for n, data in entries.items():
+                z.writestr(n, data)
+        return src
+
+    def test_colours_follow_the_ticked_plates(self):
+        app = self.app
+        app.printer.set(FOUR.label)
+        app.handle_files([self.plate_per_colour()])
+        self.wait(lambda: self.panel_ready() and app.plan_target.toolheads == 4)
+        whole = app.plan
+        self.assertEqual(len(set(app.current_merge())), 4)
+        for i, var in enumerate(app.plate_vars):
+            var.set(i == 4)
+        self.wait(lambda: app.plan is not whole)
+        self.assertEqual([f.used for f in app.plan.filaments], [False] * 4 + [True, False])
+        self.assertEqual(set(app.current_merge()), {1})
+        self.assertEqual(app.head_colours.get(1, self.gui.lead_colour(app.plan, app.current_merge(), 1)),
+                         "#FFFF00")
+        # every plate again: the whole project's colours are back
+        for var in app.plate_vars:
+            var.set(True)
+        self.wait(lambda: app.plan is whole)
+        self.assertEqual(len(set(app.current_merge())), 4)
+        # a toolhead changed by hand stays when plates are ticked
+        app.merge_vars[5].set("2" if app.current_merge()[5] != 2 else "3")
+        mine = app.current_merge()
+        app.plate_vars[0].set(False)
+        end = time.time() + 1.0
+        while time.time() < end:
+            self.root.update()
+            time.sleep(0.02)
+        self.assertIs(app.plan, whole)
+        self.assertEqual(app.current_merge(), mine)
+
+    def test_a_ticked_plate_converts_in_its_own_colour(self):
+        app = self.app
+        app.printer.set(FOUR.label)
+        app.handle_files([self.plate_per_colour()])
+        self.wait(lambda: self.panel_ready() and app.plan_target.toolheads == 4)
+        whole = app.plan
+        for i, var in enumerate(app.plate_vars):
+            var.set(i == 1)
+        self.wait(lambda: app.plan is not whole)
+        app.convert_plan()
+        self.wait(lambda: not app.busy and app.last_output is not None)
+        with zipfile.ZipFile(app.last_output) as z:
+            s = json.loads(z.read("Metadata/project_settings.config"))
+        self.assertEqual(s["filament_colour"], ["#FF0000"])
 
     def test_no_plates_ticked_converts_nothing(self):
         app = self.app

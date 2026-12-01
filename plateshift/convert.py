@@ -675,6 +675,19 @@ def _plan_for_plates(plan: Plan, zin: zipfile.ZipFile, settings: dict, plates: l
     return new
 
 
+def plan_for_plates(source: Path, target: Target, plan: Plan, plates: list[int] | None) -> Plan:
+    """the plan when only `plates` (from 1) are converted: with more colours than
+    toolheads, just the colours those plates print. slower than analyse() on big
+    models. never raises: an odd file keeps the plan it was given"""
+    if not plates:
+        return plan
+    try:
+        with _open(Path(source)) as zin:
+            return _plan_for_plates(plan, zin, _read_project(zin, Path(source).name), plates, target.toolheads)
+    except Exception:
+        return plan
+
+
 # --- the new project settings ----------------------------------------------
 
 def _slots(plan: Plan, target: Target, lib: ProfileLibrary, overrides: dict[int, str],

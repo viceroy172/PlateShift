@@ -22,7 +22,7 @@ from .icon_data import ICONS
 from .preview import plate_pictures
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
 from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, plate_names,
-                      plate_output, process_choices, suggest, swap_layout, unique_output)
+                      plan_for_plates, plate_output, process_choices, suggest, swap_layout, unique_output)
 from .printers import TARGETS
 from .profiles import ProfileLibrary, locate, user_preset_dirs
 from .slicers import CAN_TEST, Slicer, find_slicers, open_in, test_slicer
@@ -482,7 +482,7 @@ class App:
         self.show_plan(source, target, plan, pictures, names)
 
     def show_plan(self, source: Path, target, plan, pictures=(), names=()):
-        self.plan = plan
+        self.plan = self.whole_plan = plan   # plan: what's shown, for the ticked plates
         self.plan_source = source
         self.plan_target = target
         for child in self.plan_frame.winfo_children():
@@ -491,7 +491,7 @@ class App:
 
         word = target.slot_word
         heads = [str(i) for i in range(1, target.toolheads + 1)]
-        box = ttk.LabelFrame(self.plan_frame, text=f" {source.name} ", padding=10)
+        box = self.plan_box = ttk.LabelFrame(self.plan_frame, text=f" {source.name} ", padding=10)
         box.pack(fill="x")
         self.plate_labels = list(names) or ["Plate 1"]
         self.plate_vars = [tk.BooleanVar(value=True) for _ in self.plate_labels]
@@ -501,28 +501,9 @@ class App:
         self.show_thumbnail(side, source, pictures)
         self.show_plate_choice(side)
 
-        left = ttk.Frame(box)
-        left.pack(side="left", fill="y", anchor="n")
-        ttk.Label(left, text="Project colours", font=ui_font(9, "bold")).grid(
-            row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
-        total = sum(f.usage for f in plan.filaments) or 1
-        self.merge_vars = []
-        for row, (f, t) in enumerate(zip(plan.filaments, plan.merge), start=1):
-            tk.Label(left, width=2, bg=f.colour, relief="solid", bd=1).grid(row=row, column=0, padx=(0, 6), pady=1)
-            name = (f.name or "(unnamed)").split("@")[0].strip()
-            ttk.Label(left, text=f"{f.index}. {name} ({f.type})").grid(row=row, column=1, sticky="w")
-            # share of the painting; colours used whole (an object, a part, a height) say so
-            use = (f"{100 * f.usage / total:.0f}%" if f.usage else "used") if f.used else "unused"
-            ttk.Label(left, text=use, foreground=MUTED, width=7, anchor="e").grid(row=row, column=2)
-            var = tk.StringVar(value=str(t))
-            combo = ttk.Combobox(left, textvariable=var, values=heads, width=4, state="readonly")
-            combo.grid(row=row, column=3, padx=(8, 0))
-            typeahead.attach(combo)
-            if target.toolheads == 1:
-                combo.configure(state="disabled")
-            var.trace_add("write", lambda *_: self.refresh_heads())
-            self.merge_vars.append(var)
-        ttk.Label(left, text=f"→ {word.lower()}", foreground=MUTED).grid(row=0, column=3, sticky="w", padx=(8, 0))
+        self.colours_frame = ttk.Frame(box)
+        self.colours_frame.pack(side="left", fill="y", anchor="n")
+        self.show_colours()
 
         ttk.Separator(box, orient="vertical").pack(side="left", fill="y", padx=14)
 
@@ -543,7 +524,41 @@ class App:
         self.head_usual: set[int] = set()
         self.preset_types = {p["name"]: _material(p) for p in plan.candidates}
         self.refresh_heads()
+        self.finish_plan(source, target, plan)
 
+    def show_colours(self):
+        """the project's colours and the toolhead each goes to"""
+        plan, target, left = self.plan, self.plan_target, self.colours_frame
+        for child in left.winfo_children():
+            child.destroy()
+        word = target.slot_word
+        heads = [str(i) for i in range(1, target.toolheads + 1)]
+        ttk.Label(left, text="Project colours", font=ui_font(9, "bold")).grid(
+            row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
+        total = sum(f.usage for f in plan.filaments) or 1
+        elsewhere = {f.index for f in self.whole_plan.filaments if f.used}
+        self.merge_vars = []
+        for row, (f, t) in enumerate(zip(plan.filaments, plan.merge), start=1):
+            tk.Label(left, width=2, bg=f.colour, relief="solid", bd=1).grid(row=row, column=0, padx=(0, 6), pady=1)
+            name = (f.name or "(unnamed)").split("@")[0].strip()
+            ttk.Label(left, text=f"{f.index}. {name} ({f.type})").grid(row=row, column=1, sticky="w")
+            # share of the painting; colours used whole (an object, a part, a height) say so
+            if f.used:
+                use = f"{100 * f.usage / total:.0f}%" if f.usage else "used"
+            else:   # printed only on plates that aren't ticked
+                use = "other plates" if f.index in elsewhere else "unused"
+            ttk.Label(left, text=use, foreground=MUTED, width=11, anchor="e").grid(row=row, column=2)
+            var = tk.StringVar(value=str(t))
+            combo = ttk.Combobox(left, textvariable=var, values=heads, width=4, state="readonly")
+            combo.grid(row=row, column=3, padx=(8, 0))
+            typeahead.attach(combo)
+            if target.toolheads == 1:
+                combo.configure(state="disabled")
+            var.trace_add("write", lambda *_: self.refresh_heads())
+            self.merge_vars.append(var)
+        ttk.Label(left, text=f"→ {word.lower()}", foreground=MUTED).grid(row=0, column=3, sticky="w", padx=(8, 0))
+
+    def finish_plan(self, source: Path, target, plan):
         self.pause_swap = tk.BooleanVar(value=False)
         self.swap_frame = ttk.Frame(self.plan_frame)
         self.swap_frame.pack(fill="x")
@@ -576,7 +591,7 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def offer_swaps(self, plan, layout: list[int], used: int):
-        if getattr(self, "plan", None) is not plan or not self.swap_frame.winfo_exists():
+        if getattr(self, "whole_plan", None) is not plan or not self.swap_frame.winfo_exists():
             return  # another file or printer since
         word = self.plan_target.slot_word.lower()
 
@@ -589,7 +604,7 @@ class App:
                 self.plan_note.configure(text=f"Colours sharing a {word} are swapped at a pause where "
                                               "they never print at the same height.")
             else:
-                chosen = getattr(self, "merge_before_swap", None) or plan.merge
+                chosen = getattr(self, "merge_before_swap", None) or self.plan.merge
                 self.plan_note.configure(text=plain_note)
             for var, head in zip(self.merge_vars, chosen):
                 var.set(str(head))
@@ -695,6 +710,48 @@ class App:
         chosen, total = len(self.chosen_plates()), len(self.plate_vars)
         text = "all plates" if chosen == total else f"{chosen} of {total} plates" if chosen else "no plates ticked"
         self.plates_note.configure(text=text, foreground=WARN_COLOUR if not chosen else MUTED)
+        # ticking a few plates in a row only works the colours out once
+        if getattr(self, "replan_job", None):
+            self.root.after_cancel(self.replan_job)
+        self.replan_job = self.root.after(300, self.replan_plates)
+
+    def replan_plates(self):
+        """with more colours than toolheads, the ticked plates may need fewer: show
+        the colours just those plates print. a layout chosen by hand, or swapping at
+        pauses, stays as it is"""
+        self.replan_job = None
+        whole = getattr(self, "whole_plan", None)
+        if whole is None or self.plan is None or not getattr(self, "merge_vars", None):
+            return
+        if sum(f.used for f in whole.filaments) <= self.plan_target.toolheads:
+            return
+        if self.pause_swap.get() or self.current_merge() != self.plan.merge:
+            return
+        chosen = self.chosen_plates()
+        if not chosen or len(chosen) == len(self.plate_vars):
+            self.apply_plan(whole)
+            return
+        source, target = self.plan_source, self.plan_target
+        token = self.replan_token = object()
+
+        def work():
+            new = plan_for_plates(source, target, whole, chosen)
+            self.later(lambda: self.replan_token is token and self.whole_plan is whole
+                       and self.plan is not None and self.apply_plan(new))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def apply_plan(self, plan):
+        if plan is self.plan or self.current_merge() != self.plan.merge:
+            return   # the same, or changed by hand while it was worked out
+        self.plan = plan
+        self.show_colours()
+        self.refresh_heads()
+        # swapping at pauses only matters while there are too many colours
+        if sum(f.used for f in plan.filaments) <= self.plan_target.toolheads:
+            self.swap_frame.pack_forget()
+        elif not self.swap_frame.winfo_ismapped():
+            self.swap_frame.pack(fill="x", after=self.plan_box)
 
     def current_merge(self) -> list[int]:
         return [int(v.get()) for v in self.merge_vars]
@@ -1538,7 +1595,7 @@ class App:
         for child in self.plan_frame.winfo_children():
             child.destroy()
         self.plan_frame.pack_forget()
-        self.plan = None
+        self.plan = self.whole_plan = None
 
     def convert_plan(self):
         plan, source = self.plan, self.plan_source
