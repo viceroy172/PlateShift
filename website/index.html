@@ -261,7 +261,7 @@
     <p class="sub">Download a project, drop it on PlateShift, and open the result in your own slicer.</p>
     <div class="grid">
       <div class="card"><div class="icon"><svg class="i"><use href="#i-palette"/></svg></div><h3>Keeps the colours</h3>
-        <p>Painted colours move to your toolheads or CFS slots. Too many colours? Similar ones are merged for you, or, where colours change by height, the print pauses so you can swap the spool.</p></div>
+        <p>Painted colours move to your toolheads or CFS slots. Too many colours? Similar ones are merged for you, or, where colours change by height, the print pauses so you can swap the spool. Mixed colours (CMY and the like) stay mixed.</p></div>
       <div class="card"><div class="icon"><svg class="i"><use href="#i-spool"/></svg></div><h3>The right filament</h3>
         <p>Matches each colour to a real filament preset, not just a material type, so Silk PLA stays Silk PLA. Or pick your own presets.</p></div>
       <div class="card"><div class="icon"><svg class="i"><use href="#i-sliders"/></svg></div><h3>Your print profile</h3>
@@ -269,7 +269,7 @@
       <div class="card"><div class="icon"><svg class="i"><use href="#i-refresh"/></svg></div><h3>Always-current profiles</h3>
         <p>No built-in copies to go out of date: PlateShift uses the profiles your slicer installed, including your own tweaks, so slicer updates reach it too.</p></div>
       <div class="card"><div class="icon"><svg class="i"><use href="#i-bed"/></svg></div><h3>Fits your bed</h3>
-        <p>Objects and prime towers are moved to suit a different bed size, with a warning if anything won't fit.</p></div>
+        <p>Objects and prime towers are moved to suit a different bed size, towers sized the way your slicer sizes them, with a warning if anything won't fit.</p></div>
       <div class="card"><div class="icon"><svg class="i"><use href="#i-alert"/></svg></div><h3>Catches problems early</h3>
         <p>Warns before you slice, for example when two filaments need different nozzle temperatures on a one-nozzle printer.</p></div>
       <div class="card"><div class="icon"><svg class="i"><use href="#i-badge"/></svg></div><h3>Test slice and cost</h3>
@@ -362,9 +362,10 @@
     <p class="sub">The short answers. The <a href="https://github.com/viceroy172/PlateShift#readme">README on GitHub</a> has the details.</p>
     <div class="faq">
       <details><summary>Can I print MakerWorld models on a Flashforge or Creality printer?</summary><p>Yes. Download the 3MF project from MakerWorld, drop it on PlateShift, pick your printer and convert. The copy opens in Flash Studio, OrcaSlicer or Creality Print set up for your printer, with its plates, objects and painted colours.</p></details>
-      <details><summary>Can I print Printables models too?</summary><p>Yes. PlateShift also converts PrusaSlicer 3MF projects, as Printables offers them: the settings, parts, painted colours and colour changes by height come across, and a project with several beds gets a plate per bed.</p></details>
+      <details><summary>Can I print Printables models too?</summary><p>Yes. PlateShift also converts PrusaSlicer 3MF projects, as Printables offers them: the settings, parts, painted colours and colour changes by height come across, so do variable layer heights, and a project with several beds gets a plate per bed.</p></details>
       <details><summary>Can I print Creality Cloud models too?</summary><p>Yes. Creality Cloud 3MF projects (Creality Print 5 and later) convert like MakerWorld ones. Parts left beside the bed stay there, and a project made for a bigger bed has each plate slid back onto yours where it fits. When a project has a plate per colour, ticking a plate gives it its own colour.</p></details>
       <details><summary>Does it keep the colours of multicolour models?</summary><p>Yes. Painted colours move to your printer's toolheads (Creator 5) or slots (AD5X, Creality CFS). If a project has more colours than your printer, similar ones are merged for you, and you can change any of it. Where colours change by height, as in a layered sign, PlateShift can instead pause the print so you swap the spool and keep every colour.</p></details>
+      <details><summary>Does it keep mixed colours, like a CMY model?</summary><p>Yes. Colours that Bambu Studio or OrcaSlicer mix from other filaments, a layer of each in turn, stay mixes: the filaments they're made of each get a toolhead, and the mixes are set up for your printer's slicer (Flash Studio for Flashforge, Creality Print for Creality, OrcaSlicer for the Snapmaker U1).</p></details>
       <details><summary>Which printers does PlateShift support?</summary><p>Flashforge Creator 5 Pro, Creator 5, AD5X, Adventurer 5M and 5M Pro, the Creality K1, K1C, K1 SE, K1 Max (with or without the CFS), K2, K2 Plus, K2 Pro, K2 SE and SparkX i7 and i8, and the Snapmaker U1.</p></details>
       <details><summary>Do I need anything else installed?</summary><p>A slicer that has your printer's profiles: Flash Studio or OrcaSlicer for Flashforge, OrcaSlicer or Creality Print for Creality, OrcaSlicer for the Snapmaker U1. PlateShift reads the profiles your slicer already installed.</p></details>
       <details><summary>Can it send the print straight to my printer?</summary><p>Yes, for Flashforge (Creator 5, AD5X, Adventurer 5M) and Creality printers on stock firmware (K1 family, K2, SparkX). After converting, <b>Send to printer…</b> uploads the print over your own network, with each filament on the matching slot, and starts it only if you tick <b>Start printing now</b>. Flashforge printers also need their serial number and check code, which PlateShift reads from Flash Studio if it has connected to the printer.</p></details>

@@ -165,12 +165,21 @@ the designer left beside the bed, on no plate, stay there. When the project was 
 for a bigger bed than yours, each plate's objects are slid back on together where they
 fit, keeping the designer's layout.
 
+**Mixed colours** (Bambu Studio 2.9 and OrcaSlicer 2.5 can mix a colour from two or
+more filaments, a layer of each in turn, as in a CMY model) come across as mixes: the
+filaments they're made of each get a toolhead, and the mixes themselves don't use one.
+The panel shows each one as *mix of 3 + 4*. They're written the way your printer's main
+slicer keeps them: for Flash Studio on the Flashforge printers, Creality Print on the
+Creality ones and OrcaSlicer on the Snapmaker U1. If a mix's filaments end up on one
+toolhead, it prints in that toolhead's filament.
+
 **Window:** run `PlateShift.exe` on Windows, `PlateShift.app` on macOS, or
 `./plateshift.sh` on Linux (`PlateShift.bat` on Windows when running from source).
 Pick the printer's brand and model, then choose files or drop them on the window.
 
 For a single file you get a panel with the project's own picture of its first plate
-(click it to see every plate full size, so you know it's the right file), the
+(click it to see every plate full size, so you know it's the right file; plates without
+a picture get one drawn from the model in its colours), the
 project's colours and how much of the model each one paints. Put each colour on a
 toolhead (two colours on one toolhead merges them) and pick a filament preset per
 toolhead, including your own presets from Flash Studio and OrcaSlicer. The filament
@@ -301,11 +310,11 @@ converted settings behind.
 | Printer settings | Replaced by the target's system printer preset, start/end G-code included |
 | Print settings | Taken from the print profile you pick, or by default the target process preset with the closest layer height. Then, unless your own pick wins, the project's design choices (layer height, walls, infill, supports, raft, brim, ironing, seam, fuzzy skin, which filament prints what, and line widths when the nozzle size matches) are carried over. Everything else comes from the target preset or the slicer's defaults. |
 | Filaments | Each toolhead gets the closest target preset of the same material, matched on type and name (Basic, Silk, Matte, CF…), or the one you pick, and keeps the project's colour |
-| Painted colours | Rewritten triangle by triangle when colours are merged or moved to another toolhead, along with each object's filament, layer colour changes and support filament |
+| Painted colours | Rewritten triangle by triangle when colours are merged or moved to another toolhead, along with each object's filament, layer colour changes and support filament. Mixed colours are renumbered after the toolheads and their recipes rewritten for the target slicer |
 | Models, per-object settings, plates | Copied unchanged, unless you leave plates out: then their objects, pictures and per-plate settings go and the rest are renumbered |
-| Object positions | If the bed is a different size, objects and prime towers are moved so they stay where they were on their plate. A prime tower that would then run into an object is moved to the nearest clear spot. Anything that hangs off a plate, is too tall or leaves no room for the tower gets a warning |
+| Object positions | If the bed is a different size, objects and prime towers are moved so they stay where they were on their plate. A prime tower that would then run into an object is moved to the nearest clear spot, sized the way the slicer sizes it for the busiest layer. Anything that hangs off a plate, is too tall or leaves no room for the tower gets a warning |
 | Sliced G-code | Removed, because it was made for the original printer |
-| PrusaSlicer projects | Read into the same form first: settings renamed to OrcaSlicer's (rectilinear infill becomes zig-zag, organic supports become tree supports), parts split into their own meshes, each bed a plate |
+| PrusaSlicer projects | Read into the same form first: settings renamed to OrcaSlicer's (rectilinear infill becomes zig-zag, organic supports become tree supports), parts split into their own meshes, each bed a plate, variable layer heights and height range modifiers kept with their objects |
 | Bambu Studio 2.x extras | Per-nozzle-type lists are cut to the standard nozzle, `#D6B685FF` colours become `#D6B685`, Bambu-only options are dropped |
 | Version label | Every file is labelled the way Flash Studio labels its own projects, so it opens them without a "newer 3MF version" warning |
 
@@ -339,9 +348,13 @@ The original file is never modified.
   (variable layer height), as the pauses could land on the wrong layer. Where the
   printer parks for the swap is up to its firmware: the Creator 5 Pro goes to the back
   right corner.
-- From PrusaSlicer projects, layer heights that change up an object (variable layer
-  height, height range modifiers) aren't carried over; you get a warning. Settings
-  PrusaSlicer gives as a percentage of the line width are left at the target's own.
+- From PrusaSlicer projects, settings PrusaSlicer gives as a percentage of the line
+  width are left at the target's own.
+- Mixed colours are written for one slicer: a Flashforge project opened in OrcaSlicer
+  instead of Flash Studio loses its mixes. A mix that fades from one filament to
+  another up the print comes across as an even mix.
+- Projects saved by Flash Studio or Creality Print with their own mixed colours aren't
+  read as mixes yet.
 - Check the first layer and supports in the the slicer before printing anything large.
 
 ## How it works
@@ -369,6 +382,9 @@ build_exe.bat
 
 The result is `dist\PlateShift.exe`. Build with a Python that has Tk.
 
+The `windows` GitHub workflow builds the same exe from this repository's source on
+every push to `main`, with the product name and version in its file details.
+
 `PlateShift.app` is built on a Mac by the `macos` GitHub workflow (the `app` job), which
 keeps it as a downloadable `PlateShift-mac` artifact.
 
@@ -383,6 +399,20 @@ the real Flashforge presets when Flash Studio or OrcaSlicer is installed.
 
 PlateShift is not affiliated with Bambu Lab, MakerWorld, Prusa Research, Printables,
 Creality Cloud, Flashforge, Creality or Snapmaker.
+
+## Code signing policy
+
+Windows releases are built from this repository by the `windows` GitHub workflow.
+Code signing for them is being applied for:
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)
+
+- Committers and reviewers: [viceroy172](https://github.com/viceroy172)
+- Approvers: [viceroy172](https://github.com/viceroy172)
+
+Privacy policy: this program will not transfer any information to other networked
+systems unless specifically requested by the user or the person installing or
+operating it (*Send to printer* and *Report a problem* only act when you click them).
 
 ## Contact
 
