@@ -137,6 +137,9 @@ class SourceFilament:
     colour: str
     usage: int = 0      # painted triangles
     used: bool = False
+    # a colour the slicer mixes from other filaments, a layer of each in turn:
+    # (filament, share) pairs. empty for a real filament
+    mix: tuple[tuple[int, float], ...] = ()
 
 
 @dataclass
@@ -166,6 +169,15 @@ class SlotMapping:
 
 
 @dataclass
+class Mix:
+    """a mixed colour in the new file"""
+    number: int                          # the filament number it's painted with
+    parts: tuple[tuple[int, int], ...]   # (toolhead, percent)
+    colour: str
+    sources: list[int] = field(default_factory=list)
+
+
+@dataclass
 class Report:
     source: Path
     output: Path
@@ -188,6 +200,8 @@ class Report:
     loads: list[tuple[int, int, int]] = field(default_factory=list)
     plates_out: int = 1   # plates in the converted file
     names: dict[int, str] = field(default_factory=dict)   # source filament -> short name, for swaps
+    mixes: list[Mix] = field(default_factory=list)
+    mix_slicer: str = ""   # the slicer the mixes are written for
 
     def swap_lines(self) -> list[str]:
         """when to load which spool, for colours that share a toolhead by swapping"""
@@ -218,6 +232,13 @@ class Report:
                 src = f"{s.source} ({s.source_type})"
             out.append(f"  {self.slot_word} {s.slot} {s.colour}: {src} -> {s.target}{extra}")
         out.extend(f"  {line}" for line in self.swap_lines())
+        for m in self.mixes:
+            src = " + ".join(map(str, m.sources))
+            parts = " + ".join(f"{self.slot_word.lower()} {t}" for t, _ in m.parts)
+            shares = "/".join(str(p) for _, p in m.parts)
+            out.append(f"  Mixed colour {m.number} {m.colour}: colour {src} -> {parts} ({shares})")
+        if self.mixes and self.mix_slicer:
+            out.append(f"  Mixed colours are set up for {self.mix_slicer}")
         if self.repainted:
             out.append(f"  Repainted {self.repainted} triangles for the merged colours")
         if self.moved_objects:
@@ -405,14 +426,39 @@ def _lead(group: list[SourceFilament]) -> SourceFilament:
 
 
 def _group(plan: Plan, merge: list[int], toolhead: int) -> list[SourceFilament]:
-    return [f for f, h in zip(plan.filaments, merge, strict=True) if h == toolhead]
+    """the real filaments on a toolhead (mixed colours aren't loaded anywhere)"""
+    return [f for f, h in zip(plan.filaments, merge, strict=True) if h == toolhead and not f.mix]
+
+
+def needed(filaments: list[SourceFilament]) -> list[SourceFilament]:
+    """the real filaments printed: used ones and the ones a used mix is made of"""
+    parts = {n for f in filaments if f.used and f.mix for n, _ in f.mix}
+    return [f for f in filaments if not f.mix and (f.used or f.index in parts)]
+
+
+def mix_heads(filaments: list[SourceFilament], merge: list[int]) -> list[int]:
+    """a mixed colour goes with the toolhead of its biggest share, for when it can't
+    be mixed (and so the layout always has a toolhead for it)"""
+    head = {f.index: h for f, h in zip(filaments, merge) if not f.mix}
+    out = list(merge)
+    for i, f in enumerate(filaments):
+        if f.mix:
+            shares: dict[int, float] = {}
+            for n, share in f.mix:
+                if head.get(n):
+                    shares[head[n]] = shares.get(head[n], 0.0) + share
+            if shares:
+                out[i] = max(shares, key=lambda h: (shares[h], -h))
+    return out
 
 
 def auto_merge(filaments: list[SourceFilament], toolheads: int) -> list[int]:
     """toolhead for each source filament; merges the closest colours when there are too many"""
-    if len(filaments) <= toolheads:
-        return [f.index for f in filaments]
-    used = [f for f in filaments if f.used] or filaments[:1]
+    solid = [f for f in filaments if not f.mix]
+    if len(solid) <= toolheads:
+        return mix_heads(filaments, [n if not f.mix else 1 for n, f in
+                                     zip(_solid_numbers(filaments), filaments)])
+    used = needed(filaments) or solid[:1]
     groups = [[f] for f in used]
     while len(groups) > toolheads:
         pairs = ((colour_distance(_lead(groups[i]).colour, _lead(groups[j]).colour), i, j)
@@ -421,12 +467,22 @@ def auto_merge(filaments: list[SourceFilament], toolheads: int) -> list[int]:
         groups[i] += groups.pop(j)
     groups.sort(key=lambda g: min(f.index for f in g))
     head = {f.index: t for t, g in enumerate(groups, start=1) for f in g}
-    for f in filaments:
+    for f in solid:
         if f.index not in head:
             nearest = min(range(len(groups)),
                           key=lambda k: colour_distance(f.colour, _lead(groups[k]).colour))
             head[f.index] = nearest + 1
-    return [head[f.index] for f in filaments]
+    return mix_heads(filaments, [head.get(f.index, 1) for f in filaments])
+
+
+def _solid_numbers(filaments: list[SourceFilament]) -> list[int]:
+    """the real filaments numbered 1, 2, 3.. in order, skipping mixes"""
+    out, n = [], 0
+    for f in filaments:
+        if not f.mix:
+            n += 1
+        out.append(n)
+    return out
 
 
 def suggest(plan: Plan, merge: list[int], toolhead: int) -> tuple[str, str]:
@@ -462,7 +518,7 @@ def with_merge(plan: Plan, merge: list[int] | None) -> Plan:
         return plan
     if len(merge) != len(plan.filaments):
         raise ConversionError(f"The project has {len(plan.filaments)} filaments; give a toolhead for each.")
-    new = dataclasses.replace(plan, merge=list(merge), presets={}, notes={})
+    new = dataclasses.replace(plan, merge=mix_heads(plan.filaments, list(merge)), presets={}, notes={})
     fill_presets(new)
     return new
 
@@ -523,10 +579,42 @@ def _source_filaments(settings: dict) -> list[SourceFilament]:
     colours = _as_list(settings.get("filament_colour"))
     types = _as_list(settings.get("filament_type"))
     count = max(len(names), len(colours), len(types), 1)
+    mixes = source_mixes(settings)
     return [SourceFilament(i + 1, str(names[i]) if i < len(names) else "",
                            str(types[i]) if i < len(types) else "PLA",
-                           _plain_colour(colours[i] if i < len(colours) else "#FFFFFF"))
+                           _plain_colour(colours[i] if i < len(colours) else "#FFFFFF"),
+                           mix=mixes.get(i + 1, ()))
             for i in range(count)]
+
+
+# bambu studio 2.9 and orcaslicer 2.5 keep a mixed colour as a filament slot of its own
+MIX_LISTS = ("filament_is_mixed", "filament_mixed_components", "filament_mixed_sublayer_ratios",
+             "filament_mixed_gradient", "filament_mixed_gradient_curve",
+             "filament_mixed_gradient_per_part", "filament_mixed_gradient_range")
+
+
+def source_mixes(settings: dict) -> dict[int, tuple[tuple[int, float], ...]]:
+    """filament -> the (filament, share) pairs it's mixed from"""
+    flags = [str(v) for v in _as_list(settings.get("filament_is_mixed"))]
+    parts = _as_list(settings.get("filament_mixed_components"))
+    ratios = _as_list(settings.get("filament_mixed_sublayer_ratios"))
+    found = {}
+    for i, flag in enumerate(flags):
+        if flag != "1" or i >= len(parts):
+            continue
+        ids = [int(n) for n in re.findall(r"\d+", str(parts[i]))]
+        shares = [float(r) for r in re.findall(r"\d+(?:\.\d*)?", str(ratios[i]))] if i < len(ratios) else []
+        if len(shares) != len(ids) or sum(shares) <= 0:
+            shares = [1.0] * len(ids)
+        pairs: dict[int, float] = {}
+        for n, share in zip(ids, shares):
+            # only real filaments; a mix of mixes isn't something the slicers make
+            if share > 0 and 1 <= n <= len(flags) and flags[n - 1] != "1":
+                pairs[n] = pairs.get(n, 0.0) + share
+        total = sum(pairs.values())
+        if pairs:
+            found[i + 1] = tuple((n, share / total) for n, share in pairs.items())
+    return found
 
 
 _LAYER_CHANGE = re.compile(r'<layer\b[^>]*\btype="[02]"[^>]*\bextruder="(\d+)"')
@@ -581,13 +669,115 @@ def _spans(models: dict[str, str], model_settings: str | None, plate_of: dict, e
     return heights.spans(models, MAIN_MODEL, model_settings, plate_of, events, height, first)
 
 
+def _mixes_used(filaments: list[SourceFilament]) -> bool:
+    return any(f.mix and f.used for f in filaments)
+
+
+def mix_slicer(target: Target) -> str:
+    """the slicer mixed colours are written for: the target's main one. flash studio
+    and creality print list them in one setting, orcaslicer gives each a filament
+    slot; neither reads the other's. '' when the printer has one filament"""
+    if target.toolheads < 2 or not target.slicers:
+        return ""
+    return target.slicers[0]
+
+
+def plan_mixes(plan: Plan) -> tuple[dict[int, int], list[Mix]]:
+    """the filament number each used mixed colour is painted with in the new file,
+    and the mixes it defines, numbered after the toolheads. a mix whose filaments
+    ended up sharing a toolhead is just that toolhead; the same mix twice is one"""
+    head = {f.index: h for f, h in zip(plan.filaments, plan.merge, strict=True) if not f.mix}
+    count = max(plan.merge)
+    numbers: dict[int, int] = {}
+    mixes: dict[tuple, Mix] = {}
+    for f in plan.filaments:
+        if not (f.mix and f.used):
+            continue
+        shares: dict[int, float] = {}
+        for n, share in f.mix:
+            if head.get(n):
+                shares[head[n]] = shares.get(head[n], 0.0) + share
+        if len(shares) < 2:
+            continue
+        parts = tuple(zip(shares, _percentages(list(shares.values()))))
+        mix = mixes.get(parts)
+        if mix is None:
+            mix = mixes[parts] = Mix(count + len(mixes) + 1, parts, f.colour)
+        mix.sources.append(f.index)
+        numbers[f.index] = mix.number
+    return numbers, list(mixes.values())
+
+
+def _percentages(shares: list[float]) -> list[int]:
+    """whole percentages adding up to 100, none of them 0"""
+    total = sum(shares)
+    exact = [100 * s / total for s in shares]
+    out = [math.floor(e) for e in exact]
+    for i in sorted(range(len(exact)), key=lambda i: out[i] - exact[i])[:100 - sum(out)]:
+        out[i] += 1
+    for i, v in enumerate(out):
+        if v == 0:
+            big = out.index(max(out))
+            out[big] -= 1
+            out[i] = 1
+    return out
+
+
+def _mix_rows(mixes: list[Mix], toolheads: int) -> str:
+    """flash studio's (and creality print's) mixed_filament_definitions: a row per mix
+    (a,b,enabled,custom,percent of b, then tagged extras), its filament number following
+    the order. the slicer adds a mix of every pair of toolheads itself unless they're
+    listed, so they're listed after ours as deleted"""
+    rows, uid = [], 0
+
+    def row(a, b, enabled, custom, mix_b, ids="", weights="", mode=2, deleted=0):
+        nonlocal uid
+        uid += 1
+        rows.append(f"{a},{b},{enabled},{custom},{mix_b},0,g{ids},w{weights},m{mode},d{deleted},"
+                    f"o{1 - custom},u{uid},c,p0,e0,i0")
+
+    for m in mixes:
+        (a, pa), (b, pb), *more = m.parts
+        mix_b = round(100 * pb / (pa + pb))
+        if more:   # three or more: a layer of each in turn, by weight
+            row(a, b, 1, 1, mix_b, "".join(str(t) for t, _ in m.parts),
+                "/".join(str(p) for _, p in m.parts), mode=0)
+        else:
+            row(a, b, 1, 1, mix_b)
+    for a in range(1, toolheads + 1):
+        for b in range(a + 1, toolheads + 1):
+            row(a, b, 0, 0, 50, deleted=1)
+    return ";".join(rows)
+
+
+def _write_mixes(out: dict, src: dict, mixes: list[Mix], slicer: str, toolheads: int) -> None:
+    """the new file's mixed colours, in the form `slicer` reads"""
+    for key in MIX_LISTS:
+        out.pop(key, None)
+    if not mixes:
+        return
+    if slicer == "OrcaSlicer":
+        n = toolheads + len(mixes)
+        out["filament_is_mixed"] = ["0"] * toolheads + ["1"] * len(mixes)
+        out["filament_mixed_components"] = [""] * toolheads + [
+            ",".join(str(t) for t, _ in m.parts) for m in mixes]
+        out["filament_mixed_sublayer_ratios"] = [""] * toolheads + [
+            ",".join(f"{p / 100:.4f}" for _, p in m.parts) for m in mixes]
+        out["filament_mixed_gradient"] = ["0"] * n
+        out["filament_mixed_gradient_curve"] = [""] * n
+        out["filament_mixed_gradient_per_part"] = ["0"] * n
+        out["filament_mixed_gradient_range"] = [""] * n
+        out["enable_mixed_color_sublayer"] = str(_first(src.get("enable_mixed_color_sublayer")) or "0")
+    else:
+        out["mixed_filament_definitions"] = _mix_rows(mixes, toolheads)
+
+
 def swap_layout(source: Path, target: Target, plan: Plan) -> list[int] | None:
     """a toolhead per filament keeping every used colour by swapping spools at
     pauses, when there are more colours than toolheads and that's possible; also
     kept as plan.swap_merge. slower than analyse() on big models, so it's separate.
     never raises: an odd file just means no swap layout"""
-    used = [f for f in plan.filaments if f.used]
-    if len(used) <= target.toolheads:
+    if len(needed(plan.filaments)) <= target.toolheads or _mixes_used(plan.filaments):
         return None
     try:
         with _open(Path(source)) as zin:
@@ -602,7 +792,8 @@ def _swap_merge(zin: zipfile.ZipFile, settings: dict, filaments: list[SourceFila
                 toolheads: int) -> list[int] | None:
     used = [f for f in filaments if f.used]
     names = zin.namelist()
-    if len(used) <= toolheads or MAIN_MODEL not in names:
+    # a mixed colour changes filament every layer; no room for spool swaps in that
+    if len(used) <= toolheads or MAIN_MODEL not in names or _mixes_used(filaments):
         return None
     model_settings = zin.read(MODEL_SETTINGS).decode("utf-8", "replace") if MODEL_SETTINGS in names else None
     if heights.own_layer_heights(model_settings, names):
@@ -654,7 +845,7 @@ def _plan_for_plates(plan: Plan, zin: zipfile.ZipFile, settings: dict, plates: l
     """with too many colours for the toolheads, plates printed on their own only need
     their own colours: a project with a plate per colour gets each one right. only
     when the toolheads were matched automatically; a layout chosen by hand stays"""
-    if not plates or len([f for f in plan.filaments if f.used]) <= toolheads:
+    if not plates or len(needed(plan.filaments)) <= toolheads:
         return plan
     if plan.merge != auto_merge(plan.filaments, toolheads):
         return plan
@@ -896,7 +1087,8 @@ def _bed_type(default: str, current: str, filaments: list[dict]) -> str:
 
 def _rewrite_settings(src: dict, lib: ProfileLibrary, target: Target, overrides: dict[int, str],
                       plan: Plan, report: Report, colours: dict[int, str] | None = None,
-                      process_name: str | None = None, keep_design: bool = False) -> dict:
+                      process_name: str | None = None, keep_design: bool = False,
+                      mixes: list[Mix] | None = None) -> dict:
     if max(plan.merge) > target.toolheads or min(plan.merge) < 1:
         raise ConversionError(f"Toolheads must be between 1 and {target.toolheads}.")
     machine = lib.resolve("machine", target.machine)
@@ -914,6 +1106,18 @@ def _rewrite_settings(src: dict, lib: ProfileLibrary, target: Target, overrides:
     report.slot_word = target.slot_word
 
     chosen, reps = _slots(plan, target, lib, overrides, colours or {}, report)
+    toolheads = len(chosen)
+    slot_colours = [s.colour for s in report.slots]
+    mixes = mixes or []
+    slicer = mix_slicer(target) if mixes else ""
+    if slicer == "OrcaSlicer":
+        # a slot each, with the filament of its first toolhead
+        for m in mixes:
+            first = m.parts[0][0] - 1
+            chosen.append(chosen[first])
+            reps.append(reps[first])
+            slot_colours.append(m.colour)
+    report.mixes, report.mix_slicer = mixes, slicer
 
     out = dict(src)
     out.update(settings_only(machine))
@@ -940,7 +1144,18 @@ def _rewrite_settings(src: dict, lib: ProfileLibrary, target: Target, overrides:
     for key in NOZZLE_BOUND:
         if key not in out:
             out[key] = [_any_nozzle(out)] * len(reps)
-    _identity(out, lib, machine, process, chosen, changed, [s.colour for s in report.slots])
+    _identity(out, lib, machine, process, chosen, changed, slot_colours)
+    _write_mixes(out, src, mixes, slicer, toolheads)
+    if mixes and target.slot == "Slot":
+        report.warnings.append(
+            "mixed colours change filament every layer, and this printer changes filament by "
+            "unloading the one nozzle: expect a lot of purging and a long print")
+    gradients = [i + 1 for i, v in enumerate(_as_list(src.get("filament_mixed_gradient")))
+                 if str(v) == "1" and any(i + 1 in m.sources for m in mixes)]
+    if gradients:
+        report.warnings.append(
+            "mixed colour " + ", ".join(map(str, gradients)) + " fades from one filament to "
+            "another up the print; it comes across as an even mix")
 
     one_nozzle = len(_as_list(machine.get("nozzle_diameter"))) <= 1
     clash = _temperature_clash([settings_only(p) for p in chosen]) if one_nozzle else None
@@ -1211,6 +1426,24 @@ def tower_needs(plate_spans: dict[int, dict]) -> dict[int, tuple[int, float]]:
         highs = sorted((span.high for span in spans.values()), reverse=True)
         found[plate] = (max(busiest, 2), max(highs[1], max(span.low for span in spans.values())))
     return found
+
+
+def _unmixed(plate_spans: dict[int, dict], mixes: list[Mix]) -> dict[int, dict]:
+    """the spans with each mixed colour counted as the filaments it's made of: those
+    are what the tower purges"""
+    if not mixes:
+        return plate_spans
+    parts = {m.number: [t for t, _ in m.parts] for m in mixes}
+    out = {}
+    for plate, spans in plate_spans.items():
+        new = {}
+        for f, span in spans.items():
+            for t in parts.get(f, [f]):
+                old = new.get(t)
+                new[t] = span if old is None else heights.Span(min(old.low, span.low),
+                                                               max(old.high, span.high))
+        out[plate] = new
+    return out
 
 
 def _clear_prime_towers(settings: dict, box, objects, filaments: int,
@@ -1488,6 +1721,7 @@ class _Conversion:
                                if MODEL_SETTINGS in self.entries else None)
         self.model_settings_changed = False
         self.report = Report(source, output, "", "")
+        self.mixes: list[Mix] = []
 
     def text(self, name: str) -> str:
         return self.zin.read(name).decode("utf-8")
@@ -1497,9 +1731,11 @@ class _Conversion:
         data = self.replacements.get(name)
         return data.decode("utf-8") if data is not None else self.text(name)
 
-    def recolour(self, plan: Plan) -> None:
-        """repaint triangles and renumber filaments for the toolhead layout"""
-        mapping = {f.index: h for f, h in zip(plan.filaments, plan.merge, strict=True)}
+    def recolour(self, plan: Plan, numbers: dict[int, int] | None = None) -> None:
+        """repaint triangles and renumber filaments for the toolhead layout; `numbers`
+        gives mixed colours their new filament numbers"""
+        numbers = numbers or {}
+        mapping = {f.index: numbers.get(f.index, h) for f, h in zip(plan.filaments, plan.merge, strict=True)}
         if all(k == v for k, v in mapping.items()):
             return
         for name, xml in self.models.items():
@@ -1792,8 +2028,8 @@ class _Conversion:
         # the colours are toolheads by now, so these are the tool changes the slicer makes
         try:
             xml = self.current(CUSTOM_GCODE) if CUSTOM_GCODE in self.entries else None
-            needs = tower_needs(_spans(self.models, self.model_settings, plate_of,
-                                       heights.layer_events(xml), settings))
+            needs = tower_needs(_unmixed(_spans(self.models, self.model_settings, plate_of,
+                                                heights.layer_events(xml), settings), self.mixes))
         except (ValueError, KeyError, IndexError, ET.ParseError):
             needs = None
         for plate in _clear_prime_towers(settings, new_box, objects, filaments, needs):
@@ -1949,8 +2185,9 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         job.report.warnings.extend(getattr(zin, "plateshift_notes", []))
         plate_of, plate_count = _plate_of_instances(job.model_settings)
         keep = _kept_plates(plates, plate_count)
+        numbers, job.mixes = plan_mixes(plan) if mix_slicer(target) else ({}, [])
         settings = _rewrite_settings(src, lib, target, overrides or {}, plan, job.report, colours,
-                                     process, keep_design)
+                                     process, keep_design, job.mixes)
         _set_prices(settings, prices or {}, job.report)
         _check_diameters(src, settings, plan, job.report)
         old_box = _bed_box(src.get("printable_area"))
@@ -1962,7 +2199,7 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         found = job.plan_pauses(plan, settings, plate_of) if pause_swaps else []
         if target.toolheads == 1 and len(plan.filaments) > 1 and not found and not job.report.loads:
             job.report.warnings.append("all colours print in one filament on this printer")
-        job.recolour(plan)
+        job.recolour(plan, numbers)
         job.drop_plate_maps()
         job.relocate(settings, old_box, new_box, plate_of, plate_count)
         _fit_prime_towers(settings, new_box, plate_count, max(plan.merge))

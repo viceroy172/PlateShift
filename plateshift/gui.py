@@ -20,8 +20,8 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 from . import REPO_URL, __version__, bugreport, catalogue, dnd, integration, sendprint, typeahead
 from .icon_data import ICONS
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
-from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, plate_names,
-                      plan_for_plates, plate_output, plate_previews, process_choices, suggest, swap_layout,
+from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, mix_slicer,
+                      needed, plate_names, plan_for_plates, plate_output, plate_previews, process_choices, suggest, swap_layout,
                       unique_output)
 from .printers import TARGETS
 from .profiles import ProfileLibrary, locate, user_preset_dirs
@@ -549,6 +549,13 @@ class App:
                 use = "other plates" if f.index in elsewhere else "unused"
             ttk.Label(left, text=use, foreground=MUTED, width=11, anchor="e").grid(row=row, column=2)
             var = tk.StringVar(value=str(t))
+            if f.mix:
+                # mixed by the slicer from the colours it's made of, wherever they go
+                made_of = " + ".join(str(n) for n, _ in f.mix)
+                text = f"mix of {made_of}" if mix_slicer(target) else f"→ {t}"
+                ttk.Label(left, text=text, foreground=MUTED).grid(row=row, column=3, sticky="w", padx=(8, 0))
+                self.merge_vars.append(var)
+                continue
             combo = ttk.Combobox(left, textvariable=var, values=heads, width=4, state="readonly")
             combo.grid(row=row, column=3, padx=(8, 0))
             typeahead.attach(combo)
@@ -579,7 +586,7 @@ class App:
     def check_swaps(self, source: Path, target, plan):
         """in the background: can every colour be kept by pausing to swap spools?
         if so, offer it (off by default; it needs someone at the printer)"""
-        used = sum(1 for f in plan.filaments if f.used)
+        used = len(needed(plan.filaments))
         if used <= target.toolheads:
             return
 

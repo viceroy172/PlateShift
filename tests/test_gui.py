@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
     import tkinter as tk
+    import tkinter.ttk  # noqa: F401  (tk.ttk)
     _root = tk.Tk()
     _root.update_idletasks()
     _root.destroy()
@@ -334,6 +335,29 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: not app.busy and app.last_output is not None)
         self.assertEqual(app.last_output.name, "three - Four.3mf")
         self.assertIn("Kept plates 1, 3 of 3 (now plates 1-2)", self.log())
+
+    def test_mixed_colours_say_what_they_are_made_of(self):
+        from test_mixes import mixed_settings
+        src = write_project(self.tmp / "mixed.3mf", mixed_settings(),
+                            [[(40, 40), (80, 40), (120, 40), (160, 40)]],
+                            paint={1: paint.encode(5), 2: paint.encode(6)})
+        app = self.app
+        app.printer.set(FOUR.label)
+        app.handle_files([src])
+        self.wait(lambda: self.panel_ready() and app.plan_target.toolheads == 4)
+        texts = []
+
+        def walk(w):
+            for child in w.winfo_children():
+                if isinstance(child, tk.ttk.Label):
+                    texts.append(str(child.cget("text")))
+                walk(child)
+        walk(app.colours_frame)
+        self.assertIn("mix of 3 + 4", texts)
+        self.assertIn("mix of 3 + 4 + 1", texts)
+        app.convert_plan()
+        self.wait(lambda: not app.busy and app.last_output is not None)
+        self.assertIn("Mixed colour 5", self.log())
 
     def test_one_file_per_plate(self):
         app = self.app
