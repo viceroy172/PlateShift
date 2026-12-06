@@ -63,7 +63,7 @@ supported yet because no slicer ships a profile for it.
 
 ## Requirements
 
-- Windows, Linux or macOS
+- Windows, Linux or macOS 11 (Big Sur) or later, on Apple silicon or Intel Macs
 - A slicer that has the printer's profiles: Flash Studio or OcraSlicer for the
   Flashforge printers, OrcaSlicer or Creality Print for the Creality ones, OrcaSlicer for
   the Snapmaker U1. OrcaSlicer 2.4 and later packs its profiles into `.opc` files;
@@ -120,7 +120,9 @@ on the window is Windows only; use **Choose 3MF files…** instead.
 ## macOS
 
 Download `PlateShift-mac.zip` from the [latest release](https://github.com/viceroy172/PlateShift/releases/latest),
-unzip it and drag `PlateShift.app` to Applications. The app isn't signed by Apple,
+unzip it and drag `PlateShift.app` to Applications. It's one app for every Mac:
+Apple silicon (M1 and later) and Intel Macs alike, such as the 2018-2020 iMacs,
+MacBooks and Mac minis, on macOS 11 (Big Sur) or later. The app isn't signed by Apple,
 so the first time macOS won't open it:
 
 1. Double-click PlateShift. macOS says it can't verify the app; click **Done**.
@@ -148,8 +150,9 @@ the app if you haven't added the printer there yet. Drop `.3mf` files on PlateSh
 Dock icon, or use **Open With → PlateShift** in Finder; dropping onto the window
 itself isn't possible on macOS.
 
-The macOS build is tested automatically against the official OrcaSlicer for Mac, but
-hasn't had much use on real Macs yet; reports are welcome.
+The macOS build is tested automatically against the official OrcaSlicer for Mac, and
+each build is started on an Intel Mac as well as an Apple silicon one, but it hasn't had
+much use on real Macs yet; reports are welcome.
 
 ## Use it
 
@@ -386,7 +389,8 @@ The `windows` GitHub workflow builds the same exe from this repository's source 
 every push to `main`, with the product name and version in its file details.
 
 `PlateShift.app` is built on a Mac by the `macos` GitHub workflow (the `app` job), which
-keeps it as a downloadable `PlateShift-mac` artifact.
+keeps it as a downloadable `PlateShift-mac` artifact. It's a universal app, built with
+python.org's universal Python, and the `intel` job checks it runs on an Intel Mac.
 
 ## Tests
 
