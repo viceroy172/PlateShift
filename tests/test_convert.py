@@ -763,6 +763,22 @@ class PrimeTowerTests(unittest.TestCase):
             # never smaller than the real thing, and not much bigger
             self.assertTrue(0 <= width + 2 * brim - measured < 2.5, (colours, width + 2 * brim, measured))
 
+    def test_orca_tower_on_a_toolchanger_is_as_deep_as_it_prints(self):
+        # orcaslicer 2.5.3's own c5p profile with PLA and PETG: its tower printed 31.6 mm
+        # deep, its estimate said 25.7, and a tower placed by that ran off the bed
+        settings = {"prime_tower_width": "28", "prime_volume": "40", "layer_height": "0.2",
+                    "initial_layer_print_height": "0.25", "prime_tower_brim_width": "5",
+                    "wipe_tower_wall_type": "cone", "wipe_tower_cone_angle": "12",
+                    "wipe_tower_extra_spacing": "120%", "nozzle_diameter": ["0.4"] * 4,
+                    "filament_prime_volume": ["30", "45", "30", "30"],
+                    "filament_minimal_purge_on_wipe_tower": ["15"] * 4,
+                    "filament_multitool_ramming": ["1"] * 4,
+                    "filament_multitool_ramming_volume": ["5"] * 4,
+                    "filament_multitool_ramming_flow": ["20"] * 4}
+        width, depth, _ = _tower_size(settings, 4, 20.0)
+        self.assertEqual(width, 28)
+        self.assertTrue(31.6 <= depth < 33, depth)
+
     def test_tower_is_sized_for_the_busiest_layer(self):
         spans = {0: {1: Span(0, 1.3), 2: Span(1.3, 1.4), 3: Span(1.4, 1.7), 4: Span(1.7, 2.2)},
                  1: {1: Span(0, 40), 2: Span(5, 30), 3: Span(10, 20)},

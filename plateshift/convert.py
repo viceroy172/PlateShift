@@ -1374,7 +1374,8 @@ def _tower_size(settings: dict, filaments: int, height: float = 0.0) -> tuple[fl
     purge = max([prime] + [_setting_at(settings, "filament_minimal_purge_on_wipe_tower", i, 0.0)
                            for i in range(filaments)])
     volume = purge * (filaments - 1)
-    if _on(settings.get("purge_in_prime_tower")) and _on(settings.get("single_extruder_multi_material")):
+    semm = _on(settings.get("purge_in_prime_tower")) and _on(settings.get("single_extruder_multi_material"))
+    if semm:
         # one nozzle fed by a filament changer flushes the old colour out into the tower
         flushes = [_as_float(v, 0.0) for v in _as_list(settings.get("flush_volumes_matrix"))]
         size = math.isqrt(len(flushes))
@@ -1398,7 +1399,10 @@ def _tower_size(settings: dict, filaments: int, height: float = 0.0) -> tuple[fl
         if type1:
             depth = max(_depth_for_height(height) + line, _blocks_depth(purges, width, layer, nozzle, spacing))
         else:
-            depth = max(_depth_for_height(height), volume / (layer * width) * spacing)
+            depth = volume / (layer * width) * spacing
+            if not semm:   # orca's own toolchanger towers come out deeper than its estimate
+                depth = _type2_depth(settings, filaments, prime, width, layer, line, spacing)
+            depth = max(_depth_for_height(height), depth)
         tower_width = width
     brim = _as_float(settings.get("prime_tower_brim_width"), 3.0)
     if brim < 0:   # automatic: wider for taller towers
@@ -1407,6 +1411,36 @@ def _tower_size(settings: dict, filaments: int, height: float = 0.0) -> tuple[fl
     if brim > 0 and loop > 0:   # whole loops
         brim = int((brim + loop / 2) / loop) * loop + (loop / 2 if type1 else 0)
     return tower_width, depth, max(brim, 0.0)
+
+
+def _type2_depth(settings: dict, filaments: int, prime: float, width: float, layer: float,
+                 line: float, spacing: float) -> float:
+    """the depth orca's own tower (WipeTower2) really takes on a toolchanger: per change,
+    whole rows of purge across the tower inside its walls, a row of ramming when the
+    filament rams, then a wall. its estimate before slicing leaves out the rows and the
+    ramming, and a tower placed by it can end up off the bed. each change purges the new
+    filament's own prime volume; which filaments change on the busiest layer isn't known,
+    so the biggest ones"""
+    inner = max(width - 3 * line, line)
+
+    def rows(volume: float, line_width: float) -> int:
+        length = volume / (layer * (line_width - layer * (1 - math.pi / 4)))
+        return int(max(length, 0.0) / inner) + 1
+
+    def change(i: int) -> float:
+        purge = (15.0 if str(_first(settings.get("prime_volume_mode"))) == "saving"
+                 else _setting_at(settings, "filament_prime_volume", i, prime))
+        depth = rows(purge, line) * line * spacing
+        ram = _setting_at(settings, "filament_multitool_ramming_volume", i, 0.0)
+        if (_on(_as_list(settings.get("filament_multitool_ramming"))[i:i + 1] or "0") and ram > 0
+                and _setting_at(settings, "filament_multitool_ramming_flow", i, 0.0) > 0):
+            depth += rows(ram, 2 * line) * 2 * line * spacing
+        return depth
+
+    count = max(len(_as_list(settings.get("filament_colour"))), filaments)
+    changes = sorted((change(i) for i in range(count)), reverse=True)[:filaments - 1]
+    # a line more than orca's own wall, as its purges don't always end on a row
+    return sum(changes) + 2 * line
 
 
 def tower_needs(plate_spans: dict[int, dict]) -> dict[int, tuple[int, float]]:
