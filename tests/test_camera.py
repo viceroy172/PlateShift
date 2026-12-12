@@ -40,7 +40,7 @@ class CameraTests(unittest.TestCase):
 
     def test_mjpeg_page(self):
         html = camera.page(camera.MJPEG, "192.168.1.50", "Flashforge Creator 5 Pro")
-        self.assertEqual(self.config(html), {"kind": "mjpeg", "host": "192.168.1.50", "me": ""})
+        self.assertEqual(self.config(html), {"kind": "mjpeg", "host": "192.168.1.50", "me": "", "compact": False})
         self.assertIn("<title>Flashforge Creator 5 Pro camera</title>", html)
         self.assertIn(":8080/?action=stream", html)
 
@@ -68,6 +68,39 @@ class CameraTests(unittest.TestCase):
         self.assertEqual(opened, [path.resolve().as_uri()])
         with self.assertRaises(camera.CameraError):
             camera.open_viewer(BY_KEY["k2"], "192.168.1.50", tmp, opener=opened.append)
+
+    def test_compact_page_for_the_small_window(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        path = camera.write_page(BY_KEY["k1max"], "192.168.1.60", tmp, compact=True)
+        html = path.read_text(encoding="utf-8")
+        self.assertIn("<title>Creality K1 Max camera · PlateShift</title>", html)
+        self.assertTrue(self.config(html)["compact"])
+
+    def test_app_window_is_a_browser_of_its_own(self):
+        calls = []
+
+        class Proc:
+            def poll(self):
+                return None
+
+            def terminate(self):
+                calls.append("terminate")
+
+            def wait(self, timeout):
+                return 0
+        win = camera.AppWindow("edge.exe", Path("cam.html"), 10, 20, 320, 220,
+                               popen=lambda args, **kw: calls.append(args) or Proc(), docking=True)
+        win.start()
+        args = calls[0]
+        self.assertTrue(args[1].startswith("--app=file:"))
+        self.assertIn(f"--user-data-dir={camera.profile_folder()}", args)
+        self.assertIn("--window-position=10,20", args)
+        self.assertIn("--disable-direct-composition", args)
+        self.assertTrue(win.running)
+        win.close()
+        self.assertEqual(calls[-1], "terminate")
+        self.assertFalse(win.running)
 
     def test_local_address_never_raises(self):
         self.assertIsInstance(camera.local_address("192.0.2.1"), str)

@@ -17,7 +17,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, inputs, integration, loadsheet,
+from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, dock, inputs, integration, loadsheet,
                sendprint, typeahead)
 from .icon_data import ICONS
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
@@ -307,10 +307,18 @@ class App:
                                   foreground=MUTED, wraplength=camera.PREVIEW[0] - 20, justify="center")
         self.cam_view.pack(pady=(4, 0))
         self.cam_button = ttk.Button(self.cam_panel, text="Watch in browser", command=self.camera_in_browser)
+        # a K1's camera: a browser app window, docked here on Windows
+        self.cam_host = tk.Frame(self.cam_panel, width=camera.WIDE_PREVIEW[0], height=camera.WIDE_PREVIEW[1],
+                                 bg="black")
+        self.cam_host.bind("<Configure>", lambda e: self.camera_refit())
+        self.cam_app = None
+        self.cam_hwnd = None
+        self.cam_closed_by_user = None   # (printer, address) whose camera window was closed
         self.cam_stream = None
         self.cam_current = None   # (printer key, address, kind) being shown
         self.cam_after = None
         root.after(1500, self.camera_tick)
+        root.protocol("WM_DELETE_WINDOW", self.quit)
 
         if not dnd.enable(root, self.handle_files):
             self.hint.configure(text="Choose files to convert. Converted copies are saved next to the "
@@ -1112,7 +1120,8 @@ class App:
             ttk.Entry(row, textvariable=address, width=20).pack(side="left", padx=(8, 0))
             note = ("Its IP address, on the printer's screen under network settings. "
                     + ("Its camera shows here." if camera.kind_for(target) == camera.MJPEG
-                       else "Its camera opens in your browser from here."))
+                       else "Its camera shows here through Edge or Chrome (in a window of its own on a Mac"
+                            " or Linux); without either it opens in your browser."))
         else:
             note = f"PlateShift doesn't know how to show the {camera.name(target)}'s camera yet."
         cam_note = ttk.Label(box, foreground=MUTED, wraplength=440, justify="left", text=note)
@@ -1391,8 +1400,16 @@ class App:
             return
         target, kind, host = want
         if self.cam_current == (target.key, host, kind) and (
-                kind == camera.WEBRTC or (self.cam_stream is not None and self.cam_stream.running)):
+                (self.cam_stream is not None and self.cam_stream.running)
+                or (self.cam_app is not None and self.cam_app.running)
+                or (kind == camera.WEBRTC and self.cam_app is None)):
             return   # already showing; a stream that stops is noticed by its own thread
+        if self.cam_app is not None and self.cam_current == (target.key, host, kind):
+            # its window went away without PlateShift closing it: the user closed it
+            self.cam_closed_by_user = (target.key, host)
+            self.cam_app = None
+        if kind == camera.WEBRTC and self.cam_closed_by_user == (target.key, host):
+            return
 
         def work():
             up = camera.online(kind, host)
@@ -1403,15 +1420,21 @@ class App:
         if self.cam_stream is not None:
             self.cam_stream.stop()
             self.cam_stream = None
+        self.camera_close_app()
         if want is None:
             self.cam_current = None
             self.cam_panel.pack_forget()
             return
         target, kind, host = want
+        if self.cam_closed_by_user and self.cam_closed_by_user[0] != target.key:
+            self.cam_closed_by_user = None   # another printer: its camera may open again
         self.cam_current = (target.key, host, kind)
         self.cam_caption.configure(text=f"{camera.name(target)} camera")
         self.cam_image.configure(width=camera.PREVIEW[0], height=camera.PREVIEW[1])
         self.cam_image.blank()
+        self.cam_host.pack_forget()
+        if not self.cam_view.winfo_manager():
+            self.cam_view.pack(pady=(4, 0), after=self.cam_caption)
         if kind == camera.MJPEG:
             self.cam_view.configure(text="Connecting…")
             self.cam_button.pack_forget()
@@ -1426,10 +1449,71 @@ class App:
             box.append(stream)
             self.cam_stream = stream.start()
         else:
-            self.cam_view.configure(text="This printer's camera plays in your browser.")
-            self.cam_button.pack(pady=(6, 0))
+            self.camera_app(target, host)
         if not self.cam_panel.winfo_manager():
             self.cam_panel.pack(side="right", fill="y", before=self.log)
+
+    def camera_app(self, target, host):
+        """a K1's camera: the browser's app window, docked in the panel on Windows,
+        otherwise beside PlateShift; the browser button if there's no such browser"""
+        browser = camera.app_browser()
+        if browser is None:
+            self.cam_view.configure(text="This printer's camera plays in your browser.")
+            self.cam_button.pack(pady=(6, 0))
+            return
+        self.cam_button.pack_forget()
+        try:
+            page = camera.write_page(target, host, compact=True)
+        except (camera.CameraError, OSError) as exc:
+            self.cam_view.configure(text=str(exc))
+            return
+        self.root.update_idletasks()
+        w, h = camera.WIDE_PREVIEW
+        if dock.AVAILABLE:
+            self.cam_view.pack_forget()
+            self.cam_host.pack(pady=(4, 0), after=self.cam_caption)
+            self.root.update_idletasks()
+            x, y = self.cam_host.winfo_rootx(), self.cam_host.winfo_rooty()
+        else:
+            self.cam_view.configure(text="The camera is in its own window beside PlateShift.")
+            x, y = self.root.winfo_rootx() + self.root.winfo_width() + 8, self.root.winfo_rooty()
+        app = self.cam_app = camera.AppWindow(browser, page, x, y, w, h + 40, docking=dock.AVAILABLE).start()
+        if not dock.AVAILABLE:
+            return
+        title, parent = camera.window_title(target), self.cam_host.winfo_id()
+
+        def work():
+            hwnd = dock.wait_for_window(title, 20, stopped=lambda: self.cam_app is not app)
+            if hwnd and self.cam_app is app and dock.embed(hwnd, parent):
+                self.cam_hwnd = hwnd
+                return
+            # it stays a window of its own, beside PlateShift
+            self.later(lambda: self.cam_app is app and self.camera_undocked())
+        threading.Thread(target=work, daemon=True).start()
+
+    def camera_undocked(self):
+        self.cam_host.pack_forget()
+        self.cam_view.pack(pady=(4, 0), after=self.cam_caption)
+        self.cam_view.configure(text="The camera is in its own window beside PlateShift.")
+
+    def camera_refit(self):
+        hwnd, parent = self.cam_hwnd, self.cam_host.winfo_id()
+        if hwnd and dock.alive(hwnd):
+            threading.Thread(target=dock.fit, args=(hwnd, parent), daemon=True).start()
+
+    def camera_close_app(self):
+        app, self.cam_app, self.cam_hwnd = self.cam_app, None, None
+        if app is not None:
+            threading.Thread(target=app.close, daemon=True).start()
+
+    def quit(self):
+        """closing PlateShift closes its camera window too"""
+        if self.cam_stream is not None:
+            self.cam_stream.stop()
+        app = self.cam_app
+        if app is not None:
+            app.close()
+        self.root.destroy()
 
     def camera_frame(self, ppm: bytes):
         try:

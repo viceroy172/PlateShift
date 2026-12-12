@@ -618,11 +618,13 @@ class WindowTests(unittest.TestCase):
     def test_camera_address_in_options(self):
         from plateshift import camera
         app = self.app
-        saved = (self.gui.camera.kind_for, self.gui.camera.online)
+        saved = (self.gui.camera.kind_for, self.gui.camera.online, self.gui.camera.app_browser)
         self.gui.camera.kind_for = lambda t: camera.WEBRTC if t.key == FOUR.key else None
         self.gui.camera.online = lambda kind, host: True
+        self.gui.camera.app_browser = lambda: None   # no browser to dock: the button instead
         self.addCleanup(lambda: setattr(self.gui.camera, "kind_for", saved[0])
-                        or setattr(self.gui.camera, "online", saved[1]))
+                        or setattr(self.gui.camera, "online", saved[1])
+                        or setattr(self.gui.camera, "app_browser", saved[2]))
         app.settings["printer_hosts"] = {FOUR.key: {"host": "10.0.0.1", "serial": "SN1", "check_code": "c"}}
         app.printer.set(FOUR.label)
         app.options()
@@ -635,6 +637,53 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(stored, {"host": "192.168.1.77", "serial": "SN1", "check_code": "c"})
         self.wait(lambda: bool(app.cam_panel.winfo_manager()))
         self.assertTrue(app.cam_button.winfo_manager())   # a K1-style camera: Watch in browser
+
+    def test_a_k1_camera_window_is_docked_in_the_panel(self):
+        from plateshift import camera
+        app = self.app
+        started, closed, docked = [], [], []
+
+        class FakeApp:
+            def __init__(self, browser, page, x, y, w, h, docking=False):
+                self.page, self.docking, self.running = page, docking, False
+                started.append(self)
+
+            def start(self):
+                self.running = True
+                return self
+
+            def close(self):
+                self.running = False
+                closed.append(self)
+
+        saved = (self.gui.camera.kind_for, self.gui.camera.online, self.gui.camera.app_browser,
+                 self.gui.camera.AppWindow, self.gui.dock.AVAILABLE, self.gui.dock.wait_for_window,
+                 self.gui.dock.embed, self.gui.camera.write_page)
+        self.gui.camera.kind_for = lambda t: camera.WEBRTC if t.key == FOUR.key else None
+        self.gui.camera.online = lambda kind, host: True
+        self.gui.camera.app_browser = lambda: "edge.exe"
+        self.gui.camera.AppWindow = FakeApp
+        self.gui.camera.write_page = lambda t, host, compact=False: self.tmp / "cam.html"
+        self.gui.dock.AVAILABLE = True
+        self.gui.dock.wait_for_window = lambda title, timeout, stopped: 1234
+        self.gui.dock.embed = lambda hwnd, parent: docked.append((hwnd, parent)) or True
+
+        def restore():
+            (self.gui.camera.kind_for, self.gui.camera.online, self.gui.camera.app_browser,
+             self.gui.camera.AppWindow, self.gui.dock.AVAILABLE, self.gui.dock.wait_for_window,
+             self.gui.dock.embed, self.gui.camera.write_page) = saved
+        self.addCleanup(restore)
+        app.settings["printer_hosts"] = {FOUR.key: {"host": "192.168.1.60"}}
+        app.printer.set(FOUR.label)
+        self.wait(lambda: docked)
+        self.assertEqual(docked, [(1234, app.cam_host.winfo_id())])
+        self.assertTrue(started[-1].docking)
+        self.assertTrue(app.cam_host.winfo_manager())
+        self.assertFalse(app.cam_view.winfo_manager())
+        # another printer: the camera window closes
+        app.printer.set(ONE.label)
+        self.wait(lambda: closed)
+        self.assertFalse(app.cam_panel.winfo_manager())
 
     def test_send_to_printer(self):
         from plateshift import sendprint

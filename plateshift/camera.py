@@ -19,8 +19,12 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import re
+import shutil
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -51,6 +55,7 @@ def kind_for(target) -> str | None:
 
 PORTS = {MJPEG: 8080, WEBRTC: 8000}
 PREVIEW = (320, 240)   # the size shown in the window: half of a Flashforge camera's 640 x 480
+WIDE_PREVIEW = (320, 180)   # a K1's 16:9 camera
 
 
 def online(kind: str, host: str, timeout: float = 1.0) -> bool:
@@ -158,18 +163,29 @@ _PAGE = """<!DOCTYPE html>
   button { background: #2b2b2b; color: #ddd; border: 1px solid #444; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   main { height: calc(100% - 42px); display: flex; align-items: center; justify-content: center; }
   img, video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  body.compact header { display: none; }
+  body.compact main { height: 100%; }
+  #note { display: none; position: fixed; left: 0; right: 0; bottom: 0; padding: 6px 8px;
+          background: rgba(0, 0, 0, .65); font-size: 12px; }
+  body.compact #note { display: block; }
+  body.compact.live #note { display: none; }
 </style>
 </head>
 <body>
 <header><span id="dot"></span><b>__TITLE__</b><span id="msg">Connecting…</span>
 <button id="full">Full screen</button></header>
 <main id="view"></main>
+<div id="note"></div>
 <script>
 // written by PlateShift for one printer; it talks to nothing but that printer
 const CONFIG = __CONFIG__;
 const $ = id => document.getElementById(id);
 const view = $('view');
-function status(text, colour) { $('msg').textContent = text; $('dot').style.background = colour; }
+if (CONFIG.compact) document.body.classList.add('compact');
+function status(text, colour) {
+  $('msg').textContent = text; $('note').textContent = text; $('dot').style.background = colour;
+  document.body.classList.toggle('live', text === 'Live');
+}
 let retry = null;
 
 function mjpeg() {
@@ -242,23 +258,105 @@ def name(target) -> str:
     return re.sub(r"\s*\([^)]*\)\s*$", "", target.label)
 
 
-def page(kind: str, host: str, title: str, me: str = "") -> str:
+def page(kind: str, host: str, title: str, me: str = "", compact: bool = False) -> str:
+    """compact: no title bar, for a small window that only shows the picture"""
     if kind not in (MJPEG, WEBRTC):
         raise CameraError(f"unknown camera kind {kind!r}")
-    config = json.dumps({"kind": kind, "host": clean_host(host), "me": me})
+    config = json.dumps({"kind": kind, "host": clean_host(host), "me": me, "compact": compact})
     safe_title = re.sub(r"[<>&\"']", "", title)
     return _PAGE.replace("__CONFIG__", config).replace("__TITLE__", safe_title)
 
 
-def open_viewer(target, host: str, folder: Path | None = None, opener=webbrowser.open) -> Path:
-    """writes the page for this printer and opens it in the browser; returns the page"""
+def window_title(target) -> str:
+    """the camera page's title, by which its window is found to dock it"""
+    return f"{name(target)} camera · PlateShift"
+
+
+def write_page(target, host: str, folder: Path | None = None, compact: bool = False) -> Path:
     kind = kind_for(target)
     if kind is None:
         raise CameraError(f"PlateShift doesn't know how to show the {target.label}'s camera yet.")
     host = clean_host(host)
-    html = page(kind, host, name(target), local_address(host) if kind == WEBRTC else "")
+    title = window_title(target) if compact else name(target)
+    html = page(kind, host, title, local_address(host) if kind == WEBRTC else "", compact)
+    if compact:   # the window's title is the page's: keep it exactly window_title
+        html = html.replace(f"<title>{title} camera</title>", f"<title>{title}</title>")
     folder = Path(folder or tempfile.gettempdir())
-    path = folder / f"plateshift-camera-{target.key}.html"
+    path = folder / f"plateshift-camera-{target.key}{'-small' if compact else ''}.html"
     path.write_text(html, encoding="utf-8")
+    return path
+
+
+def open_viewer(target, host: str, folder: Path | None = None, opener=webbrowser.open) -> Path:
+    """writes the page for this printer and opens it in the browser; returns the page"""
+    path = write_page(target, host, folder)
     opener(path.resolve().as_uri())
     return path
+
+
+# --- a small browser window with only the camera in it ---------------------
+# Chromium browsers (Edge, Chrome...) can open a page as an app: a plain window with
+# no tabs or address bar. With its own profile folder it's a browser of its own,
+# separate from any the user has open, so PlateShift can place it and close it.
+
+def _candidates() -> list[str]:
+    if sys.platform == "win32":
+        roots = [os.environ.get(v, "") for v in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA")]
+        tails = [r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe",
+                 r"BraveSoftware\Brave-Browser\Application\brave.exe", r"Chromium\Application\chrome.exe"]
+        return [os.path.join(r, t) for t in tails for r in roots if r]
+    if sys.platform == "darwin":
+        return [f"/Applications/{app}.app/Contents/MacOS/{exe}" for app, exe in (
+            ("Google Chrome", "Google Chrome"), ("Microsoft Edge", "Microsoft Edge"),
+            ("Chromium", "Chromium"), ("Brave Browser", "Brave Browser"))]
+    return [p for n in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
+                        "microsoft-edge", "brave-browser") if (p := shutil.which(n))]
+
+
+def app_browser() -> str | None:
+    """a Chromium browser that can open a page as an app window, or None"""
+    return next((p for p in _candidates() if os.path.isfile(p)), None)
+
+
+def profile_folder() -> Path:
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
+    return base / "PlateShift" / "camera-browser"
+
+
+# keep the browser quiet: it's only there to show the printer's camera
+_QUIET = ("--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions",
+          "--disable-background-networking", "--disable-component-update", "--disable-default-apps",
+          "--disable-features=Translate,MediaRouter,OptimizationHints", "--autoplay-policy=no-user-gesture-required")
+
+
+class AppWindow:
+    """the camera page in a browser app window of PlateShift's own"""
+
+    def __init__(self, browser: str, page_path: Path, x: int, y: int, width: int, height: int,
+                 popen=subprocess.Popen, docking: bool = False):
+        self.args = [browser, f"--app={page_path.resolve().as_uri()}", f"--user-data-dir={profile_folder()}",
+                     f"--window-position={x},{y}", f"--window-size={width},{height}", *_QUIET]
+        if docking:
+            # drawn by the GPU the window freezes once it's inside another program's,
+            # and DirectComposition draws only into a top-level window
+            self.args += ["--disable-gpu", "--disable-direct-composition"]
+        self._popen = popen
+        self.process = None
+
+    def start(self) -> "AppWindow":
+        profile_folder().mkdir(parents=True, exist_ok=True)
+        self.process = self._popen(self.args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return self
+
+    @property
+    def running(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def close(self) -> None:
+        if self.running:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        self.process = None
