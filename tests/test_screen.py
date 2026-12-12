@@ -58,7 +58,7 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(s.job, "C5P_logo-06_PLA - plate 1")   # without .gcode
         self.assertEqual(s.percent, 42)
         self.assertEqual((s.layer, s.layers), (6, 13))
-        self.assertEqual(s.remaining, 1065 - 450)
+        self.assertEqual(s.remaining, 1065)       # the printer's estimatedTime is already what's left
         self.assertEqual((s.nozzles[0].current, s.nozzles[0].target), (220, 220))   # rounded
         self.assertEqual(s.active_slot, 1)
 
@@ -72,6 +72,28 @@ class StatusTests(unittest.TestCase):
         for raw, clearable in (("cancel", True), ("completed", True), ("printing", False), ("ready", False),
                                ("paused", False), ("error", False)):
             self.assertEqual(screen.Status.from_detail(dict(IDLE, status=raw)).clearable, clearable, raw)
+
+    def test_errors_say_what_they_are(self):
+        runout = screen.Status.from_detail(dict(PRINTING, status="pausing", errorCode="E0162"))
+        self.assertEqual(runout.error, "E0162")
+        self.assertIn("Filament runout", runout.error_text)
+        self.assertFalse(runout.clearable)          # needs someone at the printer
+        self.assertTrue(runout.needs_someone)
+        # a problem with the file: fixed by slicing again, but the printer's message still has to be
+        # closed on its screen (the clear command leaves errors alone: tried on a Creator 5 Pro)
+        mismatch = screen.Status.from_detail(dict(IDLE, status="error", errorCode="E0169"))
+        self.assertIn("model mismatch", mismatch.error_text.lower())
+        self.assertFalse(mismatch.clearable)
+        self.assertFalse(mismatch.needs_someone)
+        # codes written without the E, or as numbers, are read the same way
+        self.assertEqual(screen.Status.from_detail(dict(IDLE, status="error", errorCode=169)).error, "E0169")
+        self.assertEqual(screen.Status.from_detail(dict(IDLE, status="error", errorCode="0169")).error, "E0169")
+        # a code PlateShift doesn't know is still shown, and left for the printer
+        odd = screen.Status.from_detail(dict(IDLE, status="error", errorCode="E0777"))
+        self.assertEqual(odd.error, "E0777")
+        self.assertFalse(odd.clearable)
+        self.assertTrue(odd.needs_someone)
+        self.assertEqual(screen.Status.from_detail(IDLE).error, "")
 
     def test_one_nozzle_printer(self):
         s = screen.Status.from_detail(ONE_NOZZLE)
@@ -109,7 +131,7 @@ class PanelTests(unittest.TestCase):
         self.assertIn("220 °C", texts)
         self.assertIn("60 °C", texts)               # the bed's target
         self.assertIn("42%", texts)
-        self.assertIn("Remaining: 0h 10min", texts)
+        self.assertIn("Remaining: 0h 17min", texts)
         self.assertIn("Layer 6 / 13", texts)
         self.assertIn("PETG", texts)
         # each slot's colour is drawn
@@ -143,6 +165,21 @@ class PanelTests(unittest.TestCase):
         quiet = screen.Panel(self.root)
         quiet.show(screen.Status.from_detail(IDLE))
         self.assertFalse(quiet.clear_button.winfo_manager())
+
+    def test_errors_are_shown(self):
+        panel = screen.Panel(self.root, on_clear=lambda: None)
+        panel.show(screen.Status.from_detail(dict(PRINTING, status="pausing", errorCode="E0162")))
+        texts = " ".join(self.texts(panel))
+        self.assertIn("E0162", texts)
+        self.assertIn("Filament runout", texts)
+        self.assertIn("at the printer", texts)
+        self.assertFalse(panel.clear_button.winfo_manager())
+        panel.show(screen.Status.from_detail(dict(IDLE, status="error", errorCode="E0169")))
+        texts = " ".join(self.texts(panel))
+        self.assertIn("E0169", texts)
+        self.assertIn("Slice it again", texts)
+        self.assertIn("OK on the printer", texts)
+        self.assertFalse(panel.clear_button.winfo_manager())
 
     def test_one_nozzle_panel(self):
         panel = screen.Panel(self.root)

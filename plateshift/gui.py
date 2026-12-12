@@ -1675,8 +1675,10 @@ class App:
         if self.screen_conn is not conn:
             return
         if isinstance(status, str):
+            self.screen_status = None
             self.screen.offline(status, self.screen_model)
         else:
+            self.screen_status = status
             self.screen.show(status)
         self.fit_window()
 

@@ -17,12 +17,45 @@ STATES = {
     "completed": "Finished", "cancel": "Cancelled", "canceled": "Cancelled", "cancelled": "Cancelled",
     "error": "Error", "heating": "Heating", "preparing": "Preparing", "calibrate_doing": "Calibrating",
 }
+# the printer's error codes, as Flashforge's wiki lists them for the Creator 5 series
+ERRORS = {
+    "E0002": "MCU communication lost", "E0005": "Printer is not ready. Check the wiring",
+    "E0012": "X-axis signal not triggered", "E0013": "Y-axis signal not triggered",
+    "E0014": "Z-axis signal not triggered", "E0021": "Camera not recognised",
+    **{f"E00{50 + t}": f"T{t} pickup failed" for t in range(1, 5)},
+    **{f"E00{62 + t}": f"Extruder {t} heating error" for t in range(1, 5)},
+    "E0077": "Chamber heating error", "E0123": "Bed heating error", "E0125": "Heater board MCU communication lost",
+    **{f"E0{126 + t}": f"T{t} not in dock. Cannot pick up extruder" for t in range(1, 5)},
+    **{f"E0{130 + t}": f"T{t} already in dock. Cannot release extruder" for t in range(1, 5)},
+    **{f"E0{134 + t}": f"T{t} release failed" for t in range(1, 5)},
+    "E0139": "Extruder mount sensor not triggered", "E0140": "Extruder dock sensor not triggered",
+    "E0141": "Extruder mount sensor still triggered", "E0142": "Extruder dock sensor still triggered",
+    "E0143": "State error after extruder pickup", "E0144": "State error after extruder release",
+    "E0145": "Lock motor current abnormal", "E0146": "Unlock sensor not triggered",
+    "E0147": "Build plate not removed", "E0148": "Levelling values out of range. Clean the platform",
+    "E0149": "Sensor not triggered at max travel", "E0150": "Homing timeout",
+    "E0151": "Eddy current probe triggered before move", "E0152": "Levelling measurements out of range",
+    "E0153": "Nozzle offset measurements out of range", "E0155": "X-axis limit still triggered",
+    "E0156": "Y-axis limit still triggered", "E0157": "Z-axis limit still triggered", "E0159": "Homing error",
+    "E0160": "Cannot release extruder. Homing failed", "E0161": "Bed eddy current position abnormal",
+    "E0162": "Paused. Filament runout", "E0163": "Paused. Clog detected",
+    "E0165": "Extruder not installed, can't print", "E0166": "Print file error",
+    "E0167": "The platform is not installed", "E0168": "Platform not installed",
+    "E0169": "Printer model mismatch. Slice it again for this printer", "E0170": "Lost communication with main MCU",
+    "E0171": "Lost communication with extruder MCU", "E0172": "Lost communication with heater MCU",
+    "E0173": "Lost communication with level MCU", "E0174": "Copying the log failed",
+    "E0175": "Internal error: more than 4 colours in the file", "E0176": "The G-code moves out of range",
+    "E0999": "Unknown error",
+}
+# the ones about the file, not the printer: fixed by slicing again. Their message still has to be
+# closed on the printer: the clear command leaves errors alone (tried on a Creator 5 Pro)
+REMOTE = {"E0166", "E0169", "E0174", "E0175", "E0176"}
 CLEARABLE = {"completed", "cancel", "canceled", "cancelled"}   # waiting for OK on the printer's screen
 BUSY = {"printing", "pausing", "paused", "heating", "preparing", "busy", "calibrate_doing"}
 
 # the printer screen's colours
-BACK, HEAD, TILE, TEXT, SOFT, ACCENT, WARN, BAR = (
-    "#123844", "#0d2a33", "#1f5868", "#ffffff", "#a9d6e3", "#5fd3f3", "#ffb454", "#0b2229")
+BACK, HEAD, TILE, TEXT, SOFT, ACCENT, WARN, BAR, ERROR = (
+    "#123844", "#0d2a33", "#1f5868", "#ffffff", "#a9d6e3", "#5fd3f3", "#ffb454", "#0b2229", "#a8323a")
 WIDTH = 320
 
 
@@ -70,6 +103,8 @@ class Status:
     state: str = ""
     busy: bool = False
     clearable: bool = False
+    error: str = ""          # E0162 and so on
+    error_text: str = ""
     job: str = ""
     percent: int | None = None
     remaining: int | None = None
@@ -81,6 +116,11 @@ class Status:
     slots: list[Filament] = field(default_factory=list)
     active_slot: int = 0
     light: bool | None = None
+
+    @property
+    def needs_someone(self) -> bool:
+        """an error only someone at the printer can put right"""
+        return bool(self.error) and self.error not in REMOTE
     door_open: bool | None = None
     speed: int | None = None
 
@@ -90,6 +130,12 @@ class Status:
         s = cls(model=str(d.get("model") or ""),
                 state=STATES.get(raw, raw.replace("_", " ").capitalize()),
                 busy=raw in BUSY, clearable=raw in CLEARABLE)
+        code = str(d.get("errorCode") or "").strip().upper()
+        digits = code[1:] if code.startswith("E") else code
+        if digits.isdigit() and int(digits):
+            s.error = f"E{int(digits):04d}"
+            s.error_text = ERRORS.get(s.error, "Error")
+            s.clearable = False
         temps, targets = d.get("nozzleTemps"), d.get("nozzleTargetTemps")
         if isinstance(temps, list) and temps:
             targets = targets if isinstance(targets, list) else []
@@ -123,9 +169,9 @@ class Status:
             progress = _number(d.get("printProgress"))
             if progress is not None:
                 s.percent = round(progress * 100 if progress <= 1 else progress)
-            total, done = _number(d.get("estimatedTime")), _number(d.get("printDuration")) or 0
-            if total is not None:
-                s.remaining = int(max(total - done, 0))
+            left = _number(d.get("estimatedTime"))   # already the time left, counting down
+            if left is not None:
+                s.remaining = int(max(left, 0))
             layer, layers = _number(d.get("printLayer")), _number(d.get("targetPrintLayer"))
             s.layer = None if layer is None else int(layer)
             s.layers = None if not layers else int(layers)
@@ -196,6 +242,8 @@ class Panel:
     def show(self, s: Status):
         state_colour = ACCENT if s.busy else WARN if s.state == "Error" else SOFT
         y = self._header(s.model, s.state, state_colour)
+        if s.error:
+            y = self._error(s, y)
         if s.busy:
             y = self._job(s, y)
         y = self._temperatures(s, y)
@@ -212,7 +260,15 @@ class Panel:
             self._text(WIDTH // 2, y + 2, "  ·  ".join(notes), self.small, SOFT, anchor="n")
             y += 18
         self.canvas.configure(height=y + 2)
+        self.clear_button.configure(text="Clear the message…" if s.error else "Clear and set to Ready…")
         self._clearing(s.clearable)
+
+    def _error(self, s: Status, y: int) -> int:
+        self.canvas.create_rectangle(2, y, WIDTH - 2, y + 46, fill=ERROR, outline=ERROR)
+        self._text(10, y + 5, self._fit(f"{s.error} · {s.error_text}", self.bold, WIDTH - 20), self.bold)
+        self._text(10, y + 25, "Needs someone at the printer" if s.needs_someone
+                   else "Slice it again, then press OK on the printer", self.small, TEXT)
+        return y + 50
 
     def _job(self, s: Status, y: int) -> int:
         self._tile(2, y, WIDTH - 4, 62)
