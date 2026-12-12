@@ -76,8 +76,9 @@
   .cta { display: flex; flex-wrap: wrap; gap: 12px; }
   .small { color: var(--muted); font-size: 13px; margin-top: 14px; }
   .shot { border-radius: 14px; border: 1px solid var(--line); background: var(--card); padding: 10px;
-          box-shadow: 0 30px 80px rgba(0,0,0,.6), 0 0 0 1px rgba(47,129,247,.08); transform: rotate(.6deg); }
-  .shot img { display: block; width: 100%; height: auto; border-radius: 8px; }
+          box-shadow: 0 30px 80px rgba(0,0,0,.6), 0 0 0 1px rgba(47,129,247,.08); justify-self: center; }
+  /* a whole number of pixels, so the picture made for this size is shown pixel for pixel */
+  .shot img { display: block; width: 476px; height: auto; border-radius: 8px; }
 
   /* sections */
   section { padding: 80px 0; }
@@ -137,8 +138,8 @@
     .grid.steps { gap: 28px; }
     nav .links { display: none; }
     nav .btn { margin-left: auto; }
-    .shot { transform: none; }
     .wrap { padding: 0 16px; }
+    .shot img { width: 100%; }
   }
   @media (prefers-reduced-motion: reduce) {
     html { scroll-behavior: auto; }
@@ -251,7 +252,9 @@
       <p class="small">Windows · macOS · Linux &nbsp;·&nbsp; Open source (AGPL-3.0)</p>
     </div>
     <div class="shot">
-      <img src="images/done_results.png" width="1304" height="847"
+      <img src="images/done_results-476.png" width="476" height="309"
+           srcset="images/done_results-476.png 476w, images/done_results-714.png 714w, images/done_results-952.png 952w"
+           sizes="(max-width: 860px) calc(100vw - 54px), 476px"
            alt="The PlateShift window after converting a project, showing the printer, filaments and a successful test slice">
     </div>
   </div>
