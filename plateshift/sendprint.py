@@ -15,6 +15,7 @@ import os
 import re
 import socket
 import struct
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -283,8 +284,61 @@ def creality_start(conn: Connection, name: str, model: str = "") -> None:
         ws.close()
 
 
+def creality_status(conn: Connection, seconds: float = 1.5) -> dict:
+    """what a Creality printer on stock firmware reports on its port 9999: it sends its
+    state in parts, so the parts that arrive in `seconds` are put together"""
+    ws = _WebSocket(_host(conn.host), CREALITY_WS_PORT)
+    try:
+        ws.send(json.dumps({"method": "get", "params": {"ReqPrinterPara": 1}}))
+        status = {}
+        for text in ws.messages(seconds):
+            try:
+                part = json.loads(text)
+            except ValueError:
+                continue   # its "ok" and the like
+            if isinstance(part, dict) and "ModeCode" not in part:
+                status.update(part)
+        return status
+    finally:
+        ws.close()
+
+
+def creality_set(conn: Connection, **params) -> None:
+    """one of a Creality printer's settings: lightSw=1, pause=1 (pause=0 resumes), stop=1"""
+    ws = _WebSocket(_host(conn.host), CREALITY_WS_PORT)
+    try:
+        ws.send(json.dumps({"method": "set", "params": params}))
+        ws.messages(1.0)   # let it take the command in before the connection closes
+    finally:
+        ws.close()
+
+
+def _frames(buf: bytes) -> tuple[list[str], bytes]:
+    """the whole text frames at the start of buf (a server's, so unmasked), and what's left"""
+    texts = []
+    while len(buf) >= 2:
+        opcode, n, at = buf[0] & 15, buf[1] & 127, 2
+        if n == 126:
+            if len(buf) < 4:
+                break
+            n, at = int.from_bytes(buf[2:4], "big"), 4
+        elif n == 127:
+            if len(buf) < 10:
+                break
+            n, at = int.from_bytes(buf[2:10], "big"), 10
+        if buf[1] & 128:
+            at += 4   # masked, which a server shouldn't do; skip the mask
+        if len(buf) < at + n:
+            break
+        if opcode == 1:
+            texts.append(buf[at:at + n].decode("utf-8", "replace"))
+        buf = buf[at + n:]
+    return texts, buf
+
+
 class _WebSocket:
-    """just enough of a websocket client to send a command (RFC 6455, text frames)"""
+    """just enough of a websocket client to send a command and read what comes back
+    (RFC 6455, text frames)"""
 
     def __init__(self, host: str, port: int):
         try:
@@ -307,6 +361,28 @@ class _WebSocket:
         if b" 101 " not in reply.split(b"\r\n", 1)[0]:
             self.sock.close()
             raise SendError("The printer didn't accept the start command connection.")
+        self.pending = reply.split(b"\r\n\r\n", 1)[1]   # frames that came with the handshake
+
+    def messages(self, seconds: float) -> list[str]:
+        """the text messages that arrive within `seconds`"""
+        texts, buf = [], self.pending
+        end = time.monotonic() + seconds
+        while True:
+            got, buf = _frames(buf)
+            texts += got
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            try:
+                self.sock.settimeout(left)
+                chunk = self.sock.recv(65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf += chunk
+        self.pending = buf
+        return texts
 
     def send(self, text: str) -> None:
         payload = text.encode("utf-8")

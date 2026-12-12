@@ -1620,7 +1620,16 @@ class App:
         """a Flashforge reports its status to anyone with its serial number and check code"""
         self.screen_stop()
         self.screen_for = (target.key, host)
-        if sendprint.kind_for(target.vendor, target.key) != "flashforge":
+        kind = sendprint.kind_for(target.vendor, target.key)
+        if kind == "creality":
+            # stock Creality firmware reports to anyone on the network: the address is enough
+            self.screen_conn = sendprint.Connection("creality", host)
+            self.screen_model = camera.name(target)
+            self.screen.offline("Asking the printer…", self.screen_model)
+            self.screen.frame.pack(side="left", anchor="n", padx=(16, 0), pady=(22, 0))
+            self.screen_poll()
+            return
+        if kind != "flashforge":
             return
         saved = self.settings.get("printer_hosts", {}).get(target.key) or {}
         serial, check = saved.get("serial", ""), saved.get("check_code", "")
@@ -1661,7 +1670,10 @@ class App:
         def work():
             thumb = None
             try:
-                status = screen.Status.from_detail(sendprint.flashforge_detail(conn))
+                if conn.kind == "creality":
+                    status = screen.Status.from_k1(sendprint.creality_status(conn), conn.host)
+                else:
+                    status = screen.Status.from_detail(sendprint.flashforge_detail(conn))
                 if status.busy and status.thumb_url and status.job != shown_job:
                     thumb = (status.job, sendprint.flashforge_thumbnail(status.thumb_url))
             except Exception as exc:  # no reply, wrong check code...: say so, keep asking
@@ -1715,7 +1727,11 @@ class App:
 
         def work():
             try:
-                if action in ("light_on", "light_off"):
+                if conn.kind == "creality":
+                    sendprint.creality_set(conn, **{"light_on": {"lightSw": 1}, "light_off": {"lightSw": 0},
+                                                    "pause": {"pause": 1}, "resume": {"pause": 0},
+                                                    "cancel": {"stop": 1}}[action])
+                elif action in ("light_on", "light_off"):
                     sendprint.flashforge_light(conn, action == "light_on")
                 else:
                     sendprint.flashforge_job(conn, action)

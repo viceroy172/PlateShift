@@ -903,6 +903,38 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: done[-2:] == ["resume", "poll"])
         self.assertEqual(len(asked), 4)
 
+    def test_k1_screen_and_controls(self):
+        from test_screen import K1_PRINTING
+        app = self.app
+        g = self.gui
+        sent, answers = [], []
+        saved = (g.sendprint.creality_status, g.sendprint.creality_set, g.sendprint.flashforge_thumbnail,
+                 g.messagebox.askyesno, g.sendprint.kind_for)
+        g.sendprint.creality_status = lambda conn: K1_PRINTING
+        g.sendprint.creality_set = lambda conn, **params: sent.append(params)
+        g.sendprint.flashforge_thumbnail = lambda url: None
+        g.messagebox.askyesno = lambda *a, **kw: answers.pop(0)
+        g.sendprint.kind_for = lambda vendor, key="": "creality" if key == FOUR.key else None
+
+        def restore():
+            (g.sendprint.creality_status, g.sendprint.creality_set, g.sendprint.flashforge_thumbnail,
+             g.messagebox.askyesno, g.sendprint.kind_for) = saved
+        self.addCleanup(restore)
+
+        def texts():
+            c = app.screen.canvas
+            return " ".join(c.itemcget(i, "text") for i in c.find_all() if c.type(i) == "text")
+        # a Creality printer needs only its address
+        app.screen_start(FOUR, "192.168.1.8")
+        self.assertEqual((app.screen_conn.kind, app.screen_conn.host), ("creality", "192.168.1.8"))
+        self.wait(lambda: "37%" in texts())
+        app.screen_action("light_off")
+        self.wait(lambda: sent == [{"lightSw": 0}])
+        for action, params in (("pause", {"pause": 1}), ("resume", {"pause": 0}), ("cancel", {"stop": 1})):
+            answers.append(True)
+            app.screen_action(action)
+            self.wait(lambda p=params: sent[-1] == p)
+
     def test_camera_address_in_options(self):
         from plateshift import camera
         app = self.app

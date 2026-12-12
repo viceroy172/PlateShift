@@ -193,6 +193,47 @@ class SendTests(unittest.TestCase):
         self.assertIsNone(sendprint.flashforge_thumbnail("http://192.168.1.9:8898/getThum"))
         self.assertIsNone(sendprint.flashforge_thumbnail("ftp://elsewhere/x"))
 
+    def test_websocket_frames(self):
+        def frame(text, opcode=1):
+            data = text.encode()
+            n = len(data)
+            head = bytes([0x80 | opcode]) + (bytes([n]) if n < 126 else bytes([126]) + n.to_bytes(2, "big"))
+            return head + data
+        big = '{"x": "' + "y" * 300 + '"}'
+        buf = frame('{"a": 1}') + frame("ok") + frame(big) + frame('{"b"')[:4]
+        texts, rest = sendprint._frames(buf)
+        self.assertEqual(texts, ['{"a": 1}', "ok", big])
+        self.assertEqual(rest, frame('{"b"')[:4])      # a frame not all here yet waits
+
+    def test_creality_status_and_commands(self):
+        sent = []
+
+        class FakeSocket:
+            def __init__(self, host, port):
+                self.host = host
+
+            def send(self, text):
+                sent.append(json.loads(text))
+
+            def messages(self, seconds):
+                return ['{"nozzleTemp": "210.5", "state": 1}', "ok", '{"ModeCode": "heart_beat"}',
+                        "not json", '{"bedTemp0": "60.0", "state": 1}', "[1, 2]"]
+
+            def close(self):
+                pass
+        real = sendprint._WebSocket
+        sendprint._WebSocket = FakeSocket
+        self.addCleanup(setattr, sendprint, "_WebSocket", real)
+        conn = sendprint.Connection("creality", "192.168.1.8")
+        status = sendprint.creality_status(conn)
+        self.assertEqual(status, {"nozzleTemp": "210.5", "state": 1, "bedTemp0": "60.0"})
+        self.assertEqual(sent, [{"method": "get", "params": {"ReqPrinterPara": 1}}])
+        sent.clear()
+        sendprint.creality_set(conn, lightSw=0)
+        sendprint.creality_set(conn, pause=1)
+        self.assertEqual(sent, [{"method": "set", "params": {"lightSw": 0}},
+                                {"method": "set", "params": {"pause": 1}}])
+
     def test_unreachable_printer(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))

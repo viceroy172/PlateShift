@@ -136,6 +136,7 @@ class Status:
     grams_left: int | None = None
     thumb_url: str = ""
     part_fan: int | None = None
+    side_fan: int | None = None
     chamber_fan: int | None = None
     internal_fan: bool | None = None
     external_fan: bool | None = None
@@ -214,6 +215,57 @@ class Status:
             s.layer = None if layer is None else int(layer)
             s.layers = None if not layers else int(layers)
         return s
+
+
+# a Creality K1's state numbers on its port 9999 (from what printers send; there's no
+# published list): 1 printing, 4 stopped, 5 paused, 0/7/9 getting going while a file is set
+_K1_STATES = {1: "printing", 4: "cancel", 5: "paused", 7: "preparing", 9: "preparing"}
+
+
+def _k1_status(cls, d: dict, host: str) -> "Status":
+    """a Creality K1's status messages, read into the same form as a Flashforge's"""
+    name = str(d.get("printFileName") or "")
+    progress = _number(d.get("printProgress"))
+    state = int(_number(d.get("state")) or 0)
+    raw = "ready"
+    if name:
+        if progress is not None and progress >= 100:
+            raw = "completed"
+        else:
+            raw = _K1_STATES.get(state, "preparing" if state == 0 else "ready")
+    s = cls(model=str(d.get("model") or "Creality"), state=STATES.get(raw, raw.capitalize()),
+            busy=raw in BUSY, raw=raw)
+    err = d.get("err") if isinstance(d.get("err"), dict) else {}
+    code = int(_number(err.get("errcode")) or 0)
+    if code:
+        s.error, s.error_text = f"Error {code}", str(err.get("value") or "The printer reports a problem")
+    s.nozzles = [Temp.of(d.get("nozzleTemp"), d.get("targetNozzleTemp"))]
+    s.bed = Temp.of(d.get("bedTemp0"), d.get("targetBedTemp0"))
+    if "boxTemp" in d:
+        s.chamber = Temp.of(d.get("boxTemp"), d.get("targetBoxTemp"))
+    if d.get("lightSw") is not None:
+        s.light = bool(_number(d.get("lightSw")))
+    for attr, key in (("speed", "curFeedratePct"), ("part_fan", "modelFanPct"), ("side_fan", "auxiliaryFanPct"),
+                      ("chamber_fan", "caseFanPct")):
+        value = _number(d.get(key))
+        setattr(s, attr, None if value is None else round(value))
+    if s.busy:
+        job = name.replace("\\", "/").rsplit("/", 1)[-1]
+        for ending in (".gcode", ".gco"):
+            if job.lower().endswith(ending):
+                job = job[:-len(ending)]
+        s.job = job
+        s.percent = None if progress is None else round(progress)
+        left = _number(d.get("printLeftTime"))
+        s.remaining = None if left is None else int(max(left, 0))
+        layer, layers = _number(d.get("layer")), _number(d.get("TotalLayer"))
+        s.layer = None if layer is None else int(layer)
+        s.layers = None if not layers else int(layers)
+        s.thumb_url = f"http://{host}/downloads/original/current_print_image.png"
+    return s
+
+
+Status.from_k1 = classmethod(_k1_status)
 
 
 class Panel:
@@ -347,6 +399,7 @@ class Panel:
             lines.append([f"Speed {s.speed}%" if s.speed is not None else "",
                           f"Z {s.z_offset:+.2f} mm" if s.z_offset is not None else ""])
         lines.append([f"Part fan {s.part_fan}%" if s.part_fan is not None else "",
+                      f"Side fan {s.side_fan}%" if s.side_fan is not None else "",
                       f"Chamber fan {s.chamber_fan}%" if s.chamber_fan is not None else ""])
         lines.append([f"Internal fan {'on' if s.internal_fan else 'off'}" if s.internal_fan is not None else "",
                       f"External fan {'on' if s.external_fan else 'off'}" if s.external_fan is not None else ""])

@@ -46,6 +46,63 @@ ONE_NOZZLE = {"model": "Adventurer 5M", "status": "ready", "rightTemp": 31, "rig
               "platTemp": 25, "platTargetTemp": 0, "lightStatus": "close", "doorStatus": "open"}
 
 
+# a K1 Max's status messages on port 9999, idle (as read from Robin's printer; names made up)
+K1_IDLE = {
+    "TotalLayer": 0, "auxiliaryFanPct": 0, "bedTemp0": "29.850000", "boxTemp": 28, "caseFanPct": 0,
+    "curFeedratePct": 100, "err": {"errcode": 0, "key": 0, "value": ""}, "layer": 0, "lightSw": 1,
+    "model": "K1 Max", "modelFanPct": 0, "nozzleTemp": "32.190000", "printFileName": "", "printJobTime": 0,
+    "printLeftTime": 0, "printProgress": 0, "state": 0, "targetBedTemp0": 0, "targetBoxTemp": 0,
+    "targetNozzleTemp": 0, "cfsConnect": 0,
+}
+K1_PRINTING = dict(K1_IDLE, state=1, printFileName="/usr/data/printer_data/gcodes/Robot - K1M.gcode",
+                   printProgress=37, printLeftTime=2700, printJobTime=1500, layer=42, TotalLayer=120,
+                   nozzleTemp="219.700000", targetNozzleTemp=220, bedTemp0="59.900000", targetBedTemp0=60,
+                   modelFanPct=100, auxiliaryFanPct=60, caseFanPct=40, curFeedratePct=120)
+
+
+class K1Tests(unittest.TestCase):
+    def test_idle(self):
+        s = screen.Status.from_k1(K1_IDLE, "192.168.1.8")
+        self.assertEqual((s.model, s.state, s.busy, s.clearable), ("K1 Max", "Ready", False, False))
+        self.assertEqual([(n.current, n.target) for n in s.nozzles], [(32, 0)])
+        self.assertEqual(((s.bed.current, s.bed.target), (s.chamber.current, s.chamber.target)), ((30, 0), (28, 0)))
+        self.assertEqual(s.slots, [])
+        self.assertTrue(s.light)
+        self.assertIsNone(s.door_open)
+
+    def test_printing(self):
+        s = screen.Status.from_k1(K1_PRINTING, "192.168.1.8")
+        self.assertEqual((s.raw, s.state, s.busy), ("printing", "Printing", True))
+        self.assertEqual(s.job, "Robot - K1M")
+        self.assertEqual((s.percent, s.remaining, s.layer, s.layers), (37, 2700, 42, 120))
+        self.assertTrue(s.finishing)
+        self.assertEqual((s.part_fan, s.side_fan, s.chamber_fan, s.speed), (100, 60, 40, 120))
+        self.assertEqual(s.thumb_url, "http://192.168.1.8/downloads/original/current_print_image.png")
+
+    def test_other_states(self):
+        for changes, raw, state in (({"state": 5}, "paused", "Paused"), ({"state": 4}, "cancel", "Cancelled"),
+                                    ({"printProgress": 100, "state": 0}, "completed", "Finished"),
+                                    ({"state": 7}, "preparing", "Preparing")):
+            s = screen.Status.from_k1(dict(K1_PRINTING, **changes), "h")
+            self.assertEqual((s.raw, s.state), (raw, state), changes)
+        self.assertFalse(screen.Status.from_k1(dict(K1_PRINTING, state=4), "h").clearable)  # no OK to press here
+        err = screen.Status.from_k1(dict(K1_PRINTING, err={"errcode": 2003, "key": 1, "value": "Nozzle heating failed"}), "h")
+        self.assertEqual((err.error, err.error_text), ("Error 2003", "Nozzle heating failed"))
+        self.assertTrue(err.needs_someone)
+
+    def test_drawn_like_the_flashforge_screen(self):
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        panel = screen.Panel(root, on_action=lambda a: None)
+        panel.show(screen.Status.from_k1(K1_PRINTING, "h"))
+        c = panel.canvas
+        texts = " ".join(c.itemcget(i, "text") for i in c.find_all() if c.type(i) == "text")
+        for bit in ("K1 Max", "Printing", "Nozzle", "220 °C", "Bed", "Chamber", "37%", "Layer 42 / 120",
+                    "Part fan 100%", "Side fan 60%", "Chamber fan 40%", "Speed 120%"):
+            self.assertIn(bit, texts)
+        self.assertTrue(panel.buttons["pause"].winfo_manager())
+
+
 class StatusTests(unittest.TestCase):
     def test_idle_creator_5_pro(self):
         s = screen.Status.from_detail(IDLE)
