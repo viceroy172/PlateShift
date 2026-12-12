@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import fit, heights, paint, preview, prusa, render
+from . import fit, heights, paint, preview, prusa, render, units
 from .printers import Target
 from .profiles import ProfileLibrary, settings_only
 
@@ -568,6 +568,11 @@ def _model_entries(zin: zipfile.ZipFile) -> list[str]:
     return [n for n in zin.namelist() if n.startswith("3D/") and n.endswith(".model")]
 
 
+def _read_models(zin: zipfile.ZipFile) -> dict[str, str]:
+    """the project's model files, in millimetres (see units)"""
+    return {n: units.to_millimetres(zin.read(n).decode("utf-8", "replace"))[0] for n in _model_entries(zin)}
+
+
 _PLATE_MAPS = re.compile(r'\s*<metadata key="(?:filament_map_mode|filament_maps|filament_volume_maps|'
                          r'filament_nozzle_maps)" value="[^"]*"\s*/>')
 _EXTRUDER_META = re.compile(
@@ -798,7 +803,7 @@ def _swap_merge(zin: zipfile.ZipFile, settings: dict, filaments: list[SourceFila
     model_settings = zin.read(MODEL_SETTINGS).decode("utf-8", "replace") if MODEL_SETTINGS in names else None
     if heights.own_layer_heights(model_settings, names):
         return None
-    models = {n: zin.read(n).decode("utf-8", "replace") for n in _model_entries(zin)}
+    models = _read_models(zin)
     events = heights.layer_events(zin.read(CUSTOM_GCODE).decode("utf-8", "replace")
                                   if CUSTOM_GCODE in names else None)
     plate_of, _ = _plate_of_instances(model_settings)
@@ -822,7 +827,7 @@ def _plate_colours(zin: zipfile.ZipFile, settings: dict, keep: list[int]) -> set
     if MAIN_MODEL not in names:
         return set()
     model_settings = zin.read(MODEL_SETTINGS).decode("utf-8", "replace") if MODEL_SETTINGS in names else None
-    models = {n: zin.read(n).decode("utf-8", "replace") for n in _model_entries(zin)}
+    models = _read_models(zin)
     events = heights.layer_events(zin.read(CUSTOM_GCODE).decode("utf-8", "replace")
                                   if CUSTOM_GCODE in names else None)
     plate_of, _ = _plate_of_instances(model_settings)
@@ -1653,7 +1658,7 @@ def _previews(zin: zipfile.ZipFile) -> list[bytes | None]:
         pictures[0] = next((p for p in map(saved, preview.FALLBACKS) if p), None)
     missing = [i for i, p in enumerate(pictures) if p is None][:MAX_DRAWN]
     if missing and MAIN_MODEL in infos:
-        models = {n: zin.read(n).decode("utf-8", "replace") for n in _model_entries(zin)}
+        models = _read_models(zin)
         settings = json.loads(zin.read(PROJECT_SETTINGS).decode("utf-8-sig")) if PROJECT_SETTINGS in infos else {}
         colours = [_plain_colour(c) for c in _as_list(settings.get("filament_colour"))]
         events = heights.layer_events(zin.read(CUSTOM_GCODE).decode("utf-8", "replace")
@@ -1751,11 +1756,32 @@ class _Conversion:
         self.renames: dict[str, str] = {}   # entry -> the name it's written under
         self.models = {name: zin.read(name).decode("utf-8") for name in _model_entries(zin)}
         self.touched: set[str] = set()
+        self.report = Report(source, output, "", "")
+        self._to_millimetres()
         self.model_settings = (zin.read(MODEL_SETTINGS).decode("utf-8")
                                if MODEL_SETTINGS in self.entries else None)
         self.model_settings_changed = False
-        self.report = Report(source, output, "", "")
         self.mixes: list[Mix] = []
+
+    def _to_millimetres(self) -> None:
+        """model files in inches, centimetres... are rewritten in millimetres, which
+        everything else here assumes"""
+        converted, odd = set(), set()
+        for name, xml in self.models.items():
+            new_xml, unit = units.to_millimetres(xml)
+            if unit:
+                self.models[name] = new_xml
+                self.touched.add(name)
+                converted.add(unit)
+            elif (bad := units.unknown(xml)):
+                odd.add(bad)
+        if converted:
+            names = ", ".join(sorted(units.NAMES[u] for u in converted))
+            self.report.extra.append(f"Converted the model from {names} to millimetres (same size)")
+        if odd:
+            self.report.warnings.append(
+                "the model gives its size in an unknown unit (" + ", ".join(sorted(odd))
+                + "); it was read as millimetres, so check its size in the slicer")
 
     def text(self, name: str) -> str:
         return self.zin.read(name).decode("utf-8")
