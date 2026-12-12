@@ -154,6 +154,29 @@ class SendTests(unittest.TestCase):
         with self.assertRaisesRegex(sendprint.SendError, "Not allowed"):
             sendprint.flashforge_clear(sendprint.Connection("flashforge", "192.168.1.9", "SN1", "c0de"))
 
+    def test_flashforge_light_and_job_control(self):
+        sent = []
+        real = sendprint._request
+
+        def fake(host, port, method, path, headers, body, timeout):
+            sent.append(json.loads(body)["payload"])
+            return 200, b'{"code":0,"message":"Success"}'
+        sendprint._request = fake
+        self.addCleanup(setattr, sendprint, "_request", real)
+        conn = sendprint.Connection("flashforge", "192.168.1.9", "SN1", "c0de")
+        sendprint.flashforge_light(conn, True)
+        sendprint.flashforge_light(conn, False)
+        for action in ("pause", "resume", "cancel"):
+            sendprint.flashforge_job(conn, action)
+        self.assertEqual(sent, [
+            {"cmd": "lightControl_cmd", "args": {"status": "open"}},
+            {"cmd": "lightControl_cmd", "args": {"status": "close"}},
+            {"cmd": "jobCtl_cmd", "args": {"jobID": "", "action": "pause"}},
+            {"cmd": "jobCtl_cmd", "args": {"jobID": "", "action": "continue"}},
+            {"cmd": "jobCtl_cmd", "args": {"jobID": "", "action": "cancel"}}])
+        with self.assertRaises(ValueError):
+            sendprint.flashforge_job(conn, "explode")
+
     def test_flashforge_thumbnail(self):
         asked = []
         real = sendprint._request

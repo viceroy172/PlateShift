@@ -871,6 +871,38 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: shown)
         self.assertIn("Not allowed", shown[0])
 
+    def test_printer_controls_ask_first_except_the_light(self):
+        app = self.app
+        g = self.gui
+        done, answers, asked = [], [], []
+        saved = (g.sendprint.flashforge_job, g.sendprint.flashforge_light, g.messagebox.askyesno, app.screen_poll)
+        g.sendprint.flashforge_job = lambda conn, action: done.append(action)
+        g.sendprint.flashforge_light = lambda conn, on: done.append(f"light {on}")
+        g.messagebox.askyesno = lambda *a, **kw: asked.append(a) or answers.pop(0)
+        app.screen_poll = lambda: done.append("poll")
+
+        def restore():
+            (g.sendprint.flashforge_job, g.sendprint.flashforge_light, g.messagebox.askyesno,
+             app.screen_poll) = saved
+        self.addCleanup(restore)
+        app.screen_conn = g.sendprint.Connection("flashforge", "192.168.1.50", "SN1", "c0de")
+        app.screen_model = "Four heads"
+        app.screen_action("light_off")                 # no question for the light
+        self.wait(lambda: done == ["light False", "poll"])
+        self.assertEqual(asked, [])
+        for action, answer in (("pause", False), ("cancel", False)):
+            answers.append(answer)
+            app.screen_action(action)
+        self.assertEqual(done, ["light False", "poll"])   # said no: nothing sent
+        self.assertIn("cancel", " ".join(map(str, asked[-1])).lower())
+        answers.append(True)
+        app.screen_action("cancel")
+        self.wait(lambda: done[-2:] == ["cancel", "poll"])
+        answers.append(True)
+        app.screen_action("resume")
+        self.wait(lambda: done[-2:] == ["resume", "poll"])
+        self.assertEqual(len(asked), 4)
+
     def test_camera_address_in_options(self):
         from plateshift import camera
         app = self.app

@@ -217,11 +217,12 @@ class Status:
 
 
 class Panel:
-    """the printer's screen, drawn read-only; .frame is what gets packed. The one thing
-    it does is what OK does on the printer after a print finishes or is cancelled
-    (on_clear, which asks first)"""
+    """the printer's screen; .frame is what gets packed. Its buttons are what OK does on
+    the printer after a print finishes or is cancelled (on_clear), the light, and pause,
+    resume and cancel (on_action, with "light_on", "pause" and so on); whoever handles
+    them asks first where it matters"""
 
-    def __init__(self, parent, on_clear=None):
+    def __init__(self, parent, on_clear=None, on_action=None):
         self.frame = tk.Frame(parent, bg=BACK, highlightthickness=0)
         self.canvas = tk.Canvas(self.frame, width=WIDTH, height=60, bg=BACK, highlightthickness=0)
         self.canvas.pack()
@@ -229,6 +230,15 @@ class Panel:
         self.clear_button = tk.Button(self.frame, text="Clear and set to Ready…", command=self._clear,
                                       bg=TILE, fg=TEXT, activebackground=ACCENT, activeforeground=HEAD,
                                       relief="flat", padx=10, pady=4, cursor="hand2")
+        self.on_action = on_action
+        row = self.controls = tk.Frame(self.frame, bg=BACK)
+        self.buttons = {}
+        for name, text in (("light", "Light"), ("pause", "Pause…"), ("resume", "Resume…"), ("cancel", "Cancel…")):
+            self.buttons[name] = tk.Button(row, text=text, command=lambda n=name: self._act(n), bg=TILE, fg=TEXT,
+                                           activebackground=ACCENT, activeforeground=HEAD, relief="flat",
+                                           padx=8, pady=3, cursor="hand2")
+        self.buttons["cancel"].configure(bg=ERROR)
+        self.light_on = None
         self.thumb = None   # the job's picture, from the printer
         family = tkfont.nametofont("TkDefaultFont").actual("family")
         self.big = tkfont.Font(family=family, size=12, weight="bold")
@@ -284,8 +294,40 @@ class Panel:
         step = max(1, -(-max(image.width(), image.height()) // THUMB))
         self.thumb = image.subsample(step) if step > 1 else image
 
+    def _act(self, name: str):
+        if self.on_action is None:
+            return
+        if name == "light":
+            name = "light_off" if self.light_on else "light_on"
+        self.on_action(name)
+
+    def _controls(self, s: Status | None):
+        wanted = set()
+        if s is not None and self.on_action is not None:
+            if s.light is not None:
+                wanted.add("light")
+            if s.raw == "printing":
+                wanted |= {"pause", "cancel"}
+            elif s.raw in ("paused", "pausing"):
+                wanted |= {"resume", "cancel"}
+            elif s.busy:
+                wanted.add("cancel")
+        self.light_on = s.light if s is not None else None
+        self.buttons["light"].configure(text="Light off" if self.light_on else "Light on")
+        for name, button in self.buttons.items():
+            button.pack_forget()
+        for name in ("light", "pause", "resume", "cancel"):
+            if name in wanted:
+                self.buttons[name].pack(side="left", padx=(0, 4))
+        if wanted and not self.controls.winfo_manager():
+            self.controls.pack(fill="x", padx=2, pady=(0, 4), before=self.clear_button
+                               if self.clear_button.winfo_manager() else None)
+        elif not wanted:
+            self.controls.pack_forget()
+
     def offline(self, message: str, model: str = ""):
         self._clearing(False)
+        self._controls(None)
         y = self._header(model, "Offline", WARN)
         self._text(WIDTH // 2, y + 14, self._fit(message, self.small, WIDTH - 16), self.small, SOFT, anchor="n")
         self.canvas.configure(height=y + 40)
@@ -318,6 +360,7 @@ class Panel:
         self.canvas.configure(height=y + 2)
         self.clear_button.configure(text="Clear the message…" if s.error else "Clear and set to Ready…")
         self._clearing(s.clearable)
+        self._controls(s)
 
     def _error(self, s: Status, y: int) -> int:
         self.canvas.create_rectangle(2, y, WIDTH - 2, y + 46, fill=ERROR, outline=ERROR)

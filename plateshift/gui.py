@@ -335,7 +335,7 @@ class App:
         self.cam_want = None     # (target, kind, address) whose tab is shown
         self.cam_switch = False  # open the printer tab once it's there (after sending)
         # the printer's own screen: temperatures, filaments, the job
-        self.screen = screen.Panel(self.printer_page, on_clear=self.screen_clear)
+        self.screen = screen.Panel(self.printer_page, on_clear=self.screen_clear, on_action=self.screen_action)
         self.screen_conn = None
         self.screen_for = None
         self.screen_after = None
@@ -1688,6 +1688,39 @@ class App:
                 sendprint.flashforge_clear(conn)
             except Exception as exc:  # refused or no reply: say so on the screen
                 text = f"Not cleared: {exc}"
+                self.later(lambda: self.screen_conn is conn and self.screen.offline(text, self.screen_model))
+                return
+            self.later(lambda: self.screen_conn is conn and self.screen_poll())
+        threading.Thread(target=work, daemon=True).start()
+
+    _ASK = {
+        "pause": ("Pause the print?", "The printer stops where it is and waits. Resume it from here or from the "
+                                      "printer's screen.", "question"),
+        "resume": ("Resume the print?", "Check nothing has come loose on the bed first: the printer carries on "
+                                        "from where it paused.", "question"),
+        "cancel": ("Cancel the print?", "The print stops for good and can't be resumed. What's printed so far "
+                                        "stays on the bed.", "warning"),
+    }
+
+    def screen_action(self, action: str):
+        """the light, or pause, resume or cancel: those three only once you've said yes"""
+        conn = self.screen_conn
+        if conn is None:
+            return
+        if action in self._ASK:
+            title, text, icon = self._ASK[action]
+            job = getattr(self, "screen_job", "")
+            if not messagebox.askyesno(title, (f"{job}\n\n" if job else "") + text, icon=icon, parent=self.root):
+                return
+
+        def work():
+            try:
+                if action in ("light_on", "light_off"):
+                    sendprint.flashforge_light(conn, action == "light_on")
+                else:
+                    sendprint.flashforge_job(conn, action)
+            except Exception as exc:  # refused or no reply: say so on the screen
+                text = f"Not done: {exc}"
                 self.later(lambda: self.screen_conn is conn and self.screen.offline(text, self.screen_model))
                 return
             self.later(lambda: self.screen_conn is conn and self.screen_poll())

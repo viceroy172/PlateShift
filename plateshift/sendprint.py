@@ -154,6 +154,20 @@ def flashforge_control(conn: Connection, cmd: str, args: dict) -> dict:
     return _flashforge_reply(code, data)
 
 
+def flashforge_light(conn: Connection, on: bool) -> None:
+    flashforge_control(conn, "lightControl_cmd", {"status": "open" if on else "close"})
+
+
+_JOB = {"pause": "pause", "resume": "continue", "cancel": "cancel"}
+
+
+def flashforge_job(conn: Connection, action: str) -> None:
+    """pause, resume or cancel the print under way"""
+    if action not in _JOB:
+        raise ValueError(f"unknown job action {action!r}")
+    flashforge_control(conn, "jobCtl_cmd", {"jobID": "", "action": _JOB[action]})
+
+
 def flashforge_thumbnail(url: str) -> bytes | None:
     """the picture of the job the printer is on (its printFileThumbUrl), or None"""
     match = re.match(r"http://([^/:]+)(?::(\d+))?(/[^\s]*)$", url or "")

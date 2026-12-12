@@ -223,6 +223,32 @@ class PanelTests(unittest.TestCase):
         self.assertIn("OK on the printer", texts)
         self.assertFalse(panel.clear_button.winfo_manager())
 
+    def test_control_buttons_follow_the_state(self):
+        done = []
+        panel = screen.Panel(self.root, on_action=done.append)
+
+        def shown():
+            return {name for name, b in panel.buttons.items() if b.winfo_manager()}
+        panel.show(screen.Status.from_detail(PRINTING))
+        self.assertEqual(shown(), {"light", "pause", "cancel"})
+        self.assertIn("off", str(panel.buttons["light"].cget("text")).lower())   # the light is on now
+        panel.buttons["light"].invoke()
+        panel.buttons["pause"].invoke()
+        panel.show(screen.Status.from_detail(dict(PRINTING, status="paused", lightStatus="close")))
+        self.assertEqual(shown(), {"light", "resume", "cancel"})
+        panel.buttons["light"].invoke()
+        panel.buttons["resume"].invoke()
+        panel.buttons["cancel"].invoke()
+        self.assertEqual(done, ["light_off", "pause", "light_on", "resume", "cancel"])
+        panel.show(screen.Status.from_detail(dict(IDLE, status="ready")))
+        self.assertEqual(shown(), {"light"})
+        panel.offline("No reply")
+        self.assertEqual(shown(), set())
+        # nobody to do it: no buttons at all
+        quiet = screen.Panel(self.root)
+        quiet.show(screen.Status.from_detail(PRINTING))
+        self.assertEqual({n for n, b in quiet.buttons.items() if b.winfo_manager()}, set())
+
     def test_one_nozzle_panel(self):
         panel = screen.Panel(self.root)
         panel.show(screen.Status.from_detail(ONE_NOZZLE))
