@@ -29,7 +29,7 @@ import e2e  # noqa: E402
 from make_project import write_project  # noqa: E402
 
 import plateshift.gui as gui  # noqa: E402
-from plateshift import paint  # noqa: E402
+from plateshift import jpeg, paint  # noqa: E402
 
 TITLE = "PlateShift"
 PREFIX = {"win32": "", "darwin": "mac_"}.get(sys.platform, "linux_")
@@ -134,6 +134,21 @@ def _layered_project(work: Path, profiles: Path) -> Path:
     return src
 
 
+class _StillCamera:
+    """stands in for the printer's camera stream: one saved frame from a Creator 5 Pro"""
+    def __init__(self, host, on_frame, on_end=lambda reason: None, scale=2, **_):
+        self.on_frame, self.scale, self.running = on_frame, scale, False
+
+    def start(self):
+        w, h, rgb = jpeg.decode((ROOT / "tools" / "camera_frame.jpg").read_bytes(), self.scale)
+        self.running = True
+        self.on_frame(jpeg.ppm(w, h, rgb))
+        return self
+
+    def stop(self):
+        self.running = False
+
+
 def _windows_path(path: Path) -> str:
     if sys.platform == "win32":
         return str(path)
@@ -163,7 +178,11 @@ def main() -> int:
     layered = _layered_project(work, args.profiles)
     settings = work / "settings.json"
     settings.write_text(json.dumps({"printer": "Flashforge Creator 5 Pro", "test_slice": True, "currency": "$",
-                                    "open_in_by_printer": {"c5p": "OrcaSlicer"}}))
+                                    "open_in_by_printer": {"c5p": "OrcaSlicer"},
+                                    "printer_hosts": {"c5p": {"host": "192.168.1.50"}}}))
+    # the camera beside the log, from a saved frame: no printer needed
+    gui.camera.online = lambda kind, host: True
+    gui.camera.MjpegStream = _StillCamera
     gui._settings_file = lambda: settings
     gui.save_settings = lambda s: None
     gui.open_in = lambda slicer, file: None   # don't actually launch the slicer

@@ -29,6 +29,9 @@ file locally.
   Print projects all convert, painted colours, parts and colour changes by height included.
 - **Many printers.** Flashforge, Creality and the Snapmaker U1 out of the box, and
   **Add printer…** for anything else your slicers have profiles for.
+- **Ready at the printer.** A load sheet says which spool goes where, a settings report
+  lists what changed, and you can send the print and watch the printer's camera
+  without leaving the window.
 
 | Pick a printer | Choose toolheads and filaments | Converted |
 |---|---|---|
@@ -47,6 +50,9 @@ many slots it has.
 | `ad5x`    | Flashforge AD5X          | 4 IFS slots, one nozzle | Flash Studio or OrcaSlicer |
 | `ad5m`    | Flashforge Adventurer 5M | 1 | Flash Studio or OrcaSlicer |
 | `ad5mpro` | Flashforge Adventurer 5M Pro | 1 | Flash Studio or OrcaSlicer |
+| `a5`      | Flashforge Adventurer A5 | 1 | Flash Studio |
+| `g4`, `g4pro` | Flashforge Guider 4, Guider 4 Pro | 4 IFS slots, one nozzle | Flash Studio |
+| `g3u`     | Flashforge Guider 3 Ultra | 2 nozzles | Flash Studio |
 | `k1`, `k1c`, `k1se`, `k1max` | Creality K1, K1C, K1 SE, K1 Max | 1 | OrcaSlicer or Creality Print |
 | `k1cfs`, `k1ccfs`, `k1secfs`, `k1maxcfs` | the same with the CFS | 4 CFS slots, one nozzle | OrcaSlicer or Creality Print |
 | `k1c2025cfs`, `k1max2025cfs` | Creality K1C 2025, K1 Max 2025 with the CFS | 4 CFS slots, one nozzle | Creality Print |
@@ -179,6 +185,11 @@ toolhead, it prints in that toolhead's filament.
 **Window:** run `PlateShift.exe` on Windows, `PlateShift.app` on macOS, or
 `./plateshift.sh` on Linux (`PlateShift.bat` on Windows when running from source).
 Pick the printer's brand and model, then choose files or drop them on the window.
+You can also drop a folder (its projects are converted, but not PlateShift's own
+earlier copies) or a zip (its projects are unpacked into a folder beside it first).
+
+Projects in any unit convert: a 3MF made in inches or centimetres is rewritten in
+millimetres, at the same size.
 
 For a single file you get a panel with the project's own picture of its first plate
 (click it to see every plate full size, so you know it's the right file; plates without
@@ -253,18 +264,29 @@ while PlateShift is open: when a 3MF file finishes downloading, from MakerWorld 
 example, PlateShift comes forward with it ready to convert.
 
 When a run ends, a small **results window** sums up each file: print time, filament
-weight and cost, or what went wrong, with any warnings. **Report a problem…** there (and
+weight and cost, or what went wrong, with any warnings. **Settings…** there lists every
+project setting and what happened to it: kept from the design, adapted to the new
+printer, taken from the printer's profiles, or left out (because the new printer has no
+such setting). The log has a one-line count. When a run makes several files (a file per
+plate, or a batch), each file has its own **Settings…** and **Send…** buttons.
+
+**Load sheet:** for a multi-colour print, a text file is saved beside the converted
+project (`Model - C5P - load sheet.txt`) saying which colour and filament goes in each
+toolhead or slot, any spool changes and their heights, and, after a test slice, how
+many grams each one uses. Print it or keep it open at the printer. It can be switched
+off in **Options…**. **Report a problem…** there (and
 in About) makes a zip of the last run's project files, the log and version details,
 then opens a new GitHub issue for you to attach it to. Nothing is sent by itself.
 
 ![The results window after converting, with Send to printer](screenshots/results.png)
 
-**Send to printer…** (in the results window, after converting one file for a
-Flashforge or Creality printer) sends the print straight to the printer on your
-network. It uses the test slice's G-code, or slices the project first, and for a
-project with several plates you pick the plate. It only uploads the file unless you
-tick **Start printing now**, so check the bed is clear and the right filament is
-loaded before you do.
+**Send to printer…** (in the results window, after converting for a Flashforge or
+Creality printer) sends the print straight to the printer on your network. It uses the
+test slice's G-code, or slices the project first. When there are several files or
+plates you pick one, or tick **Send every file** to upload them all one after another;
+those are never started, so you start each from the printer's screen when the bed is
+clear. A single file only uploads unless you tick **Start printing now**, so check the
+bed is clear and the right filament is loaded before you do.
 
 - **Flashforge** (Creator 5, AD5X, Adventurer 5M): give the printer's IP address,
   serial number and check code (on its screen: the serial number under About, the
@@ -277,6 +299,20 @@ loaded before you do.
 
 Addresses and check codes are remembered on this computer only, and are left out of
 problem reports.
+
+**Printer camera:** while the chosen printer is switched on, its camera shows in the
+main window beside the log (see the screenshots above). It needs the printer's
+address, which Send to printer remembers, or type it in **Options…**. It talks only to
+the printer on your network.
+
+- **Flashforge** (Creator 5, AD5X, Adventurer 5M): shown by PlateShift itself, about
+  two pictures a second. The camera only serves a few viewers at a time, so it may stay
+  blank while Flash Studio or the phone app is showing it.
+- **Creality K1 family**: its camera sends video PlateShift can't play itself, so it
+  plays in a small Edge or Chrome window of PlateShift's own. On Windows that window
+  sits inside PlateShift's camera panel; on a Mac or Linux it opens beside PlateShift.
+  Without Edge or Chrome, **Watch in browser** opens it in your browser instead.
+- Other printers don't show a camera yet. **Options…** turns the camera off.
 
 **Then open in** opens a single converted file in a slicer that has the printer's
 profiles: Flash Studio or OrcaSlicer for the Flashforge printers, Creality Print or
@@ -296,6 +332,8 @@ python -m plateshift convert "Sign.3mf" --pause-swap             # keep every co
 python -m plateshift convert "Model.3mf" -f 1="FilX SBS @FF C5P" --test-slice
 python -m plateshift convert "Model.3mf" -t --price "Generic PLA @FF C5P=350"   # your price, and the cost
 python -m plateshift convert *.3mf --printer k1max -o converted\
+python -m plateshift convert Downloads\Models.zip               # a folder or zip of projects
+python -m plateshift convert "Model.3mf" --load-sheet --changes # load sheet, and every setting
 python -m plateshift filaments --printer c5p                  # preset names, yours marked
 python -m plateshift processes --printer c5p                  # print profiles, yours first
 python -m plateshift convert "Model.3mf" --process "0.20mm Standard @FF C5P"   # your profile wins
@@ -337,6 +375,9 @@ The original file is never modified.
 - Settings outside the carry-over list fall back to the target's values, so niche
   options the designer changed are left at their defualts.
 - Only the 0.4 mm nozzle presets are targeted.
+- Send to printer isn't offered for the Guider 4, Guider 4 Pro, Guider 3 Ultra and
+  Adventurer A5 yet: they may speak the same network protocol as the other Flashforge
+  printers, but it hasn't been tried.
 - OrcaSlicer's time estimate for the Creator 5 differs a lot from Flash Studio's;
   trust Flash Studio's for that printer.
 - The test slice fails for the Creality K2 and SparkX i7: OrcaSlicer's own profiles for
