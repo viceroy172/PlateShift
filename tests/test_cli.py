@@ -122,6 +122,16 @@ class ConvertCommandTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("3 plates: Plate 1, Plate 2, Plate 3", out)
 
+    def test_load_sheet_beside_the_file(self):
+        src = write_project(self.tmp / "Cat.3mf", bambu_settings(), [[(128, 128)]])
+        code, out, err = self.run_cli("convert", str(src), "-o", str(self.tmp / "Cat out.3mf"), "--load-sheet")
+        self.assertEqual(code, 0, err)
+        sheet = self.tmp / "Cat out - load sheet.txt"
+        self.assertTrue(sheet.exists())
+        self.assertIn(f"Load sheet: {sheet}", out)
+        self.run_cli("convert", str(src), "-o", str(self.tmp / "plain.3mf"))
+        self.assertFalse((self.tmp / "plain - load sheet.txt").exists())
+
     def test_chosen_plates_in_one_file(self):
         code, out, _ = self.run_cli("convert", str(self.three_plates()), "--plates", "1,3",
                                     "-o", str(self.tmp / "out.3mf"))

@@ -17,7 +17,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import REPO_URL, __version__, bugreport, catalogue, dnd, integration, sendprint, typeahead
+from . import REPO_URL, __version__, bugreport, catalogue, dnd, integration, loadsheet, sendprint, typeahead
 from .icon_data import ICONS
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
 from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, mix_slicer,
@@ -1074,9 +1074,23 @@ class App:
             save_settings(self.settings)
             self.start_watching() if watch.get() else self.stop_watching()
         watch.trace_add("write", watch_changed)
+        ttk.Separator(box).pack(fill="x", pady=12)
+        ttk.Label(box, text="Load sheet", font=ui_font(10, "bold")).pack(anchor="w")
+        sheet = tk.BooleanVar(value=bool(self.settings.get("load_sheet", True)))
+        ttk.Checkbutton(box, variable=sheet, text="Save a load sheet beside each converted file").pack(
+            anchor="w", pady=(4, 0))
+        ttk.Label(box, foreground=MUTED, wraplength=440, justify="left",
+                  text="A short text file saying which filament to load in each toolhead or slot, "
+                       "when to swap spools, and after a test slice how much each one uses. "
+                       "Only for prints with more than one filament.").pack(anchor="w", pady=(2, 0))
+
+        def sheet_changed(*_):
+            self.settings["load_sheet"] = sheet.get()
+            save_settings(self.settings)
+        sheet.trace_add("write", sheet_changed)
         ttk.Button(box, text="Close", command=win.destroy).pack(anchor="e", pady=(14, 0))
         win.bind("<Escape>", lambda e: win.destroy())
-        self.options_vars = {"watch": watch}  # for tests
+        self.options_vars = {"watch": watch, "sheet": sheet}  # for tests
 
     def start_watching(self, folder: Path | None = None):
         self.watcher = integration.DownloadWatcher(folder or integration.downloads_folder(),
@@ -1709,6 +1723,11 @@ class App:
                                    "swaps": report.swap_lines()}
                         summary["output"] = report.output
                         summary["target"] = target
+                        if self.settings.get("load_sheet", True):
+                            try:
+                                summary["sheet"] = loadsheet.write(report)
+                            except OSError as exc:
+                                summary["warnings"].append(f"couldn't save the load sheet ({exc})")
                         self.results.append(summary)
                         lines = report.lines()
                         self.write(f"✓ {lines[0]}", "ok")
@@ -1729,6 +1748,11 @@ class App:
                             if result.ok:
                                 summary["cost"] = filament_total(result.grams_each, report.prices)
                                 summary["currency"] = currency
+                                if summary.get("sheet"):
+                                    try:
+                                        loadsheet.write(report, result.grams_each)
+                                    except OSError:
+                                        pass  # the sheet without weights is still there
                             for line in cost_lines(result.grams_each, report.slots, report.prices, currency,
                                                    report.slot_word):
                                 self.write(f"  {line}")
@@ -1844,6 +1868,8 @@ class App:
                               "set one with the ⚙ beside it", WARN_COLOUR))
         else:
             lines.append(("Converted (not test sliced)", MUTED))
+        if item.get("sheet"):
+            lines.append((f"Load sheet saved: {item['sheet'].name}", MUTED))
         swaps = item.get("swaps", [])
         for line in swaps[:4]:
             lines.append((line, "#1f2328"))

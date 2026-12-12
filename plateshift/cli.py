@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import REPO_URL, __version__
+from . import REPO_URL, __version__, loadsheet
 from .convert import (ConversionError, analyse, convert, default_output, parse_plates, plate_names,
                       plate_output, process_choices, swap_layout, unique_output)
 from .price import cost_lines, parse_price, regional_currency
@@ -89,6 +89,8 @@ def build_parser() -> argparse.ArgumentParser:
     conv.add_argument("--pause-swap", action="store_true",
                       help="when there are more colours than toolheads, keep them all by pausing to "
                            "swap a spool where colours never print at the same height")
+    conv.add_argument("--load-sheet", action="store_true",
+                      help='save "<output> - load sheet.txt" beside each file: what to load in each toolhead or slot')
     conv.add_argument("-t", "--test-slice", action="store_true",
                       help="slice the result to check it works (Flash Studio, or OrcaSlicer without it)")
     conv.add_argument("--price", action="append", type=_parse_price, default=[], metavar='"PRESET=PRICE"',
@@ -233,10 +235,15 @@ def _convert(args, target, lib) -> int:
                 _err(f"{source.name}: unexpected problem ({type(exc).__name__}: {exc}). Please report this.")
                 break
             print("\n".join(report.lines()))
+            sheet = loadsheet.write(report) if args.load_sheet else None
+            if sheet:
+                print(f"  Load sheet: {sheet}")
             if tester:
                 result = test_slice(tester, output)
                 print(f"  {result.line()}")
                 failures += not result.ok
+                if sheet and result.ok:
+                    loadsheet.write(report, result.grams_each)
                 for line in cost_lines(result.grams_each, report.slots, report.prices,
                                        args.currency or regional_currency(), report.slot_word,
                                        hint='add --price "PRESET=PRICE"'):
