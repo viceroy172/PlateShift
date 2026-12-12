@@ -298,6 +298,20 @@ class App:
         self.log.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
+        # the printer's camera, beside the log while the printer is online
+        self.cam_panel = ttk.Frame(self.log_frame, padding=(10, 0, 0, 0))
+        self.cam_caption = ttk.Label(self.cam_panel, font=ui_font(9, "bold"))
+        self.cam_caption.pack(anchor="w")
+        self.cam_image = tk.PhotoImage(width=camera.PREVIEW[0], height=camera.PREVIEW[1])
+        self.cam_view = ttk.Label(self.cam_panel, image=self.cam_image, compound="center",
+                                  foreground=MUTED, wraplength=camera.PREVIEW[0] - 20, justify="center")
+        self.cam_view.pack(pady=(4, 0))
+        self.cam_button = ttk.Button(self.cam_panel, text="Watch in browser", command=self.camera_in_browser)
+        self.cam_stream = None
+        self.cam_current = None   # (printer key, address, kind) being shown
+        self.cam_after = None
+        root.after(1500, self.camera_tick)
+
         if not dnd.enable(root, self.handle_files):
             self.hint.configure(text="Choose files to convert. Converted copies are saved next to the "
                                      "originals; open them with File → Open Project.")
@@ -1080,6 +1094,21 @@ class App:
             self.start_watching() if watch.get() else self.stop_watching()
         watch.trace_add("write", watch_changed)
         ttk.Separator(box).pack(fill="x", pady=12)
+        ttk.Label(box, text="Printer camera", font=ui_font(10, "bold")).pack(anchor="w")
+        cam = tk.BooleanVar(value=bool(self.settings.get("show_camera", True)))
+        ttk.Checkbutton(box, variable=cam, text="Show the printer's camera in this window while it's online").pack(
+            anchor="w", pady=(4, 0))
+        ttk.Label(box, foreground=MUTED, wraplength=440, justify="left",
+                  text="For a printer whose address you've given under Send to printer. Flashforge cameras "
+                       "show here; a Creality K1's opens in your browser.").pack(anchor="w", pady=(2, 0))
+
+        def cam_changed(*_):
+            self.settings["show_camera"] = cam.get()
+            save_settings(self.settings)
+            self.camera_tick()
+        cam.trace_add("write", cam_changed)
+
+        ttk.Separator(box).pack(fill="x", pady=12)
         ttk.Label(box, text="Load sheet", font=ui_font(10, "bold")).pack(anchor="w")
         sheet = tk.BooleanVar(value=bool(self.settings.get("load_sheet", True)))
         ttk.Checkbutton(box, variable=sheet, text="Save a load sheet beside each converted file").pack(
@@ -1095,7 +1124,7 @@ class App:
         sheet.trace_add("write", sheet_changed)
         ttk.Button(box, text="Close", command=win.destroy).pack(anchor="e", pady=(14, 0))
         win.bind("<Escape>", lambda e: win.destroy())
-        self.options_vars = {"watch": watch, "sheet": sheet}  # for tests
+        self.options_vars = {"watch": watch, "sheet": sheet, "camera": cam}  # for tests
 
     def start_watching(self, folder: Path | None = None):
         self.watcher = integration.DownloadWatcher(folder or integration.downloads_folder(),
@@ -1254,6 +1283,7 @@ class App:
                 entry.update(serial=serial.get().strip(), check_code=check.get().strip())
             self.settings.setdefault("printer_hosts", {})[target.key] = entry
             save_settings(self.settings)
+            self.camera_tick()
             conn = sendprint.Connection(kind, address, entry.get("serial", ""), entry.get("check_code", ""))
             starting = start.get()
             send.configure(state="disabled")
@@ -1298,6 +1328,89 @@ class App:
         win.bind("<Escape>", lambda e: win.destroy())
         self.send_vars = {"host": host, "serial": serial, "check": check, "start": start, "plate": plate,
                           "send": go, "status": status, "watch": watch}  # for tests
+
+    # --- the printer's camera -----------------------------------------------
+
+    def camera_wanted(self):
+        """(target, kind, address) when the chosen printer's camera could be shown"""
+        if not self.settings.get("show_camera", True):
+            return None
+        target = self.target()
+        kind = camera.kind_for(target)
+        host = (self.settings.get("printer_hosts", {}).get(target.key) or {}).get("host", "")
+        return (target, kind, host) if kind and host else None
+
+    def camera_tick(self):
+        """every 15 s, and when the printer changes: show the camera if the printer is on"""
+        if self.cam_after is not None:
+            self.root.after_cancel(self.cam_after)
+        self.cam_after = self.root.after(15000, self.camera_tick)
+        want = self.camera_wanted()
+        if want is None:
+            self.camera_show(None)
+            return
+        target, kind, host = want
+        if self.cam_current == (target.key, host, kind) and (
+                kind == camera.WEBRTC or (self.cam_stream is not None and self.cam_stream.running)):
+            return   # already showing; a stream that stops is noticed by its own thread
+
+        def work():
+            up = camera.online(kind, host)
+            self.later(lambda: self.camera_show(want if up and want == self.camera_wanted() else None))
+        threading.Thread(target=work, daemon=True).start()
+
+    def camera_show(self, want):
+        if self.cam_stream is not None:
+            self.cam_stream.stop()
+            self.cam_stream = None
+        if want is None:
+            self.cam_current = None
+            self.cam_panel.pack_forget()
+            return
+        target, kind, host = want
+        self.cam_current = (target.key, host, kind)
+        self.cam_caption.configure(text=f"{target.label} camera")
+        self.cam_image.configure(width=camera.PREVIEW[0], height=camera.PREVIEW[1])
+        self.cam_image.blank()
+        if kind == camera.MJPEG:
+            self.cam_view.configure(text="Connecting…")
+            self.cam_button.pack_forget()
+            box = []   # the stream, so its messages are only heeded while it's the one shown
+
+            def frame(ppm):
+                self.later(lambda: box and self.cam_stream is box[0] and self.camera_frame(ppm))
+
+            def ended(reason):
+                self.later(lambda: box and self.cam_stream is box[0] and self.camera_lost(reason))
+            stream = camera.MjpegStream(host, frame, ended)
+            box.append(stream)
+            self.cam_stream = stream.start()
+        else:
+            self.cam_view.configure(text="This printer's camera plays in your browser.")
+            self.cam_button.pack(pady=(6, 0))
+        if not self.cam_panel.winfo_manager():
+            self.cam_panel.pack(side="right", fill="y", before=self.log)
+
+    def camera_frame(self, ppm: bytes):
+        try:
+            self.cam_image.configure(width=0, height=0, data=ppm, format="PPM")
+            self.cam_view.configure(text="")
+        except tk.TclError:
+            pass   # a damaged frame; the next one will do
+
+    def camera_lost(self, reason: str):
+        self.cam_stream = None
+        self.cam_view.configure(text="No picture. If Flash Studio or the phone app is showing the camera, "
+                                     "close it there." if reason else "Camera stopped.")
+        self.cam_image.blank()
+
+    def camera_in_browser(self):
+        want = self.camera_wanted()
+        if want:
+            try:
+                camera.open_viewer(want[0], want[2])
+            except (camera.CameraError, OSError) as exc:
+                self.write(f"✗ {exc}", "fail")
 
     # --- problem reports ---------------------------------------------------
 
@@ -1625,6 +1738,8 @@ class App:
 
     def printer_changed(self):
         self.show_printer()
+        if hasattr(self, "cam_panel"):
+            self.camera_tick()
         self.update_slicer_choices()
         self.update_tester()
         self.update_processes()

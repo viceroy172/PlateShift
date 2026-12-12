@@ -565,6 +565,56 @@ class WindowTests(unittest.TestCase):
         app.options_vars["sheet"].set(False)
         self.assertFalse(app.settings["load_sheet"])
 
+    def test_camera_shows_beside_the_log_while_the_printer_is_online(self):
+        from plateshift import camera, jpeg
+        app = self.app
+        streams = []
+
+        class FakeStream:
+            def __init__(self, host, on_frame, on_end):
+                self.host, self.on_frame, self.on_end, self.running = host, on_frame, on_end, False
+                streams.append(self)
+
+            def start(self):
+                self.running = True
+                self.on_frame(jpeg.ppm(2, 2, bytes([200, 0, 0] * 4)))
+                return self
+
+            def stop(self):
+                self.running = False
+
+        state = {"up": True}
+        saved = (self.gui.camera.kind_for, self.gui.camera.online, self.gui.camera.MjpegStream)
+        self.gui.camera.kind_for = lambda t: camera.MJPEG if t.key == FOUR.key else None
+        self.gui.camera.online = lambda kind, host: state["up"]
+        self.gui.camera.MjpegStream = FakeStream
+        self.addCleanup(lambda: setattr(self.gui.camera, "kind_for", saved[0])
+                        or setattr(self.gui.camera, "online", saved[1])
+                        or setattr(self.gui.camera, "MjpegStream", saved[2]))
+        app.settings["printer_hosts"] = {FOUR.key: {"host": "192.168.1.50"}}
+        app.printer.set(FOUR.label)
+        self.wait(lambda: bool(app.cam_panel.winfo_manager()) and app.cam_image.width() == 2)
+        self.assertEqual(streams[-1].host, "192.168.1.50")
+        self.assertEqual(app.cam_image.get(0, 0), (200, 0, 0))
+        self.assertIn(FOUR.label, str(app.cam_caption.cget("text")))
+        # another printer, no camera: hidden and the stream stopped
+        app.printer.set(ONE.label)
+        self.wait(lambda: not bool(app.cam_panel.winfo_manager()))
+        self.assertFalse(streams[-1].running)
+        # back, but the printer is off: nothing shown
+        state["up"] = False
+        app.printer.set(FOUR.label)
+        for _ in range(20):
+            self.root.update()
+            time.sleep(0.02)
+        self.assertFalse(bool(app.cam_panel.winfo_manager()))
+        # switched off in Options
+        state["up"] = True
+        app.options()
+        app.options_vars["camera"].set(False)
+        self.root.update()
+        self.assertFalse(bool(app.cam_panel.winfo_manager()))
+
     def test_send_to_printer(self):
         from plateshift import sendprint
         app = self.app

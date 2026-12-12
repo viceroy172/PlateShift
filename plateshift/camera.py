@@ -17,12 +17,17 @@ printer.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import socket
 import tempfile
+import threading
+import time
 import webbrowser
 from pathlib import Path
+
+from . import jpeg
 
 MJPEG, WEBRTC = "mjpeg", "webrtc"
 
@@ -42,6 +47,83 @@ def kind_for(target) -> str | None:
     if target.vendor == "Creality" and any(target.key in (k, k + "cfs") for k in _WEBRTC_KEYS):
         return WEBRTC
     return None
+
+
+PORTS = {MJPEG: 8080, WEBRTC: 8000}
+PREVIEW = (320, 240)   # the size shown in the window: half of a Flashforge camera's 640 x 480
+
+
+def online(kind: str, host: str, timeout: float = 1.0) -> bool:
+    """whether the printer's camera service answers"""
+    try:
+        with socket.create_connection((clean_host(host), PORTS[kind]), timeout=timeout):
+            return True
+    except (OSError, CameraError, KeyError):
+        return False
+
+
+class MjpegStream:
+    """reads a Flashforge camera's MJPEG stream in a thread and hands each frame, as a
+    small PPM image, to on_frame (from that thread). Stops on stop(), or when the
+    stream ends or fails, then calls on_end(reason)."""
+
+    def __init__(self, host: str, on_frame, on_end=lambda reason: None, scale: int = 2,
+                 max_fps: float = 3.0, connect=None):
+        self.host = clean_host(host)
+        self.on_frame, self.on_end, self.scale, self.max_fps = on_frame, on_end, scale, max_fps
+        self._connect = connect or (lambda: http.client.HTTPConnection(self.host, PORTS[MJPEG], timeout=5))
+        self._stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> "MjpegStream":
+        self.thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    @property
+    def running(self) -> bool:
+        return self.thread.is_alive() and not self._stop.is_set()
+
+    def _run(self) -> None:
+        reason = ""
+        conn = None
+        try:
+            conn = self._connect()
+            conn.request("GET", "/?action=stream")
+            reply = conn.getresponse()
+            if reply.status != 200:
+                raise CameraError(f"the camera answered HTTP {reply.status}")
+            buf, shown = b"", 0.0
+            while not self._stop.is_set():
+                chunk = reply.read1(65536)
+                if not chunk:
+                    reason = "the camera stopped sending"
+                    break
+                buf += chunk
+                # keep only the newest whole frame: decoding can fall behind the camera
+                end = buf.rfind(b"\xff\xd9")
+                start = buf.rfind(b"\xff\xd8", 0, end) if end > 0 else -1
+                if start < 0:
+                    if len(buf) > 4 << 20:
+                        buf = b""   # no frame in 4 MB: not a camera stream
+                    continue
+                frame, buf = buf[start:end + 2], buf[end + 2:]
+                if time.monotonic() - shown < 1 / self.max_fps:
+                    continue
+                shown = time.monotonic()
+                try:
+                    w, h, rgb = jpeg.decode(frame, self.scale)
+                except (jpeg.JpegError, IndexError, ValueError):
+                    continue   # one damaged frame; the next will do
+                self.on_frame(jpeg.ppm(w, h, rgb))
+        except (OSError, http.client.HTTPException, CameraError) as exc:
+            reason = str(exc) or type(exc).__name__
+        finally:
+            if conn is not None:
+                conn.close()
+            self.on_end(reason)
 
 
 def clean_host(host: str) -> str:
