@@ -615,6 +615,27 @@ class WindowTests(unittest.TestCase):
         self.root.update()
         self.assertFalse(bool(app.cam_panel.winfo_manager()))
 
+    def test_camera_address_in_options(self):
+        from plateshift import camera
+        app = self.app
+        saved = (self.gui.camera.kind_for, self.gui.camera.online)
+        self.gui.camera.kind_for = lambda t: camera.WEBRTC if t.key == FOUR.key else None
+        self.gui.camera.online = lambda kind, host: True
+        self.addCleanup(lambda: setattr(self.gui.camera, "kind_for", saved[0])
+                        or setattr(self.gui.camera, "online", saved[1]))
+        app.settings["printer_hosts"] = {FOUR.key: {"host": "10.0.0.1", "serial": "SN1", "check_code": "c"}}
+        app.printer.set(FOUR.label)
+        app.options()
+        address = app.options_vars["address"]
+        self.assertEqual(address.get(), "10.0.0.1")
+        address.set("not an address!")
+        self.assertEqual(app.settings["printer_hosts"][FOUR.key]["host"], "10.0.0.1")   # not saved
+        address.set("192.168.1.77")
+        stored = json.loads((self.tmp / "settings.json").read_text())["printer_hosts"][FOUR.key]
+        self.assertEqual(stored, {"host": "192.168.1.77", "serial": "SN1", "check_code": "c"})
+        self.wait(lambda: bool(app.cam_panel.winfo_manager()))
+        self.assertTrue(app.cam_button.winfo_manager())   # a K1-style camera: Watch in browser
+
     def test_send_to_printer(self):
         from plateshift import sendprint
         app = self.app

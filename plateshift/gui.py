@@ -1098,15 +1098,55 @@ class App:
         cam = tk.BooleanVar(value=bool(self.settings.get("show_camera", True)))
         ttk.Checkbutton(box, variable=cam, text="Show the printer's camera in this window while it's online").pack(
             anchor="w", pady=(4, 0))
-        ttk.Label(box, foreground=MUTED, wraplength=440, justify="left",
-                  text="For a printer whose address you've given under Send to printer. Flashforge cameras "
-                       "show here; a Creality K1's opens in your browser.").pack(anchor="w", pady=(2, 0))
+        target = self.target()
+        saved = (self.settings.get("printer_hosts", {}).get(target.key) or {}).get("host", "")
+        if not saved and sendprint.kind_for(target.vendor) == "flashforge":
+            # flash studio may already know where the printer is
+            known = sendprint.flash_studio_match(target.label, sendprint.flash_studio_printers())
+            saved = (known or {}).get("host", "")
+        address = tk.StringVar(value=saved)
+        if camera.kind_for(target):
+            row = ttk.Frame(box)
+            row.pack(anchor="w", pady=(6, 0))
+            ttk.Label(row, text=f"{camera.name(target)} address").pack(side="left")
+            ttk.Entry(row, textvariable=address, width=20).pack(side="left", padx=(8, 0))
+            note = ("Its IP address, on the printer's screen under network settings. "
+                    + ("Its camera shows here." if camera.kind_for(target) == camera.MJPEG
+                       else "Its camera opens in your browser from here."))
+        else:
+            note = f"PlateShift doesn't know how to show the {camera.name(target)}'s camera yet."
+        cam_note = ttk.Label(box, foreground=MUTED, wraplength=440, justify="left", text=note)
+        cam_note.pack(anchor="w", pady=(2, 0))
 
         def cam_changed(*_):
             self.settings["show_camera"] = cam.get()
             save_settings(self.settings)
             self.camera_tick()
         cam.trace_add("write", cam_changed)
+
+        def address_changed(*_):
+            text = address.get().strip()
+            try:
+                host = camera.clean_host(text) if text else ""
+            except camera.CameraError as exc:
+                cam_note.configure(text=str(exc), foreground=FAIL_COLOUR)
+                return
+            cam_note.configure(text=note, foreground=MUTED)
+            hosts = self.settings.setdefault("printer_hosts", {})
+            entry = dict(hosts.get(target.key) or {})   # keeps a Flashforge's serial and check code
+            if entry.get("host", "") == host:
+                return
+            if host:
+                entry["host"] = host
+                hosts[target.key] = entry
+            elif entry:
+                entry.pop("host", None)
+                hosts[target.key] = entry
+            save_settings(self.settings)
+            self.camera_tick()
+        address.trace_add("write", address_changed)
+        if saved and not (self.settings.get("printer_hosts", {}).get(target.key) or {}).get("host"):
+            address_changed()   # found in flash studio: keep it
 
         ttk.Separator(box).pack(fill="x", pady=12)
         ttk.Label(box, text="Load sheet", font=ui_font(10, "bold")).pack(anchor="w")
@@ -1124,7 +1164,7 @@ class App:
         sheet.trace_add("write", sheet_changed)
         ttk.Button(box, text="Close", command=win.destroy).pack(anchor="e", pady=(14, 0))
         win.bind("<Escape>", lambda e: win.destroy())
-        self.options_vars = {"watch": watch, "sheet": sheet, "camera": cam}  # for tests
+        self.options_vars = {"watch": watch, "sheet": sheet, "camera": cam, "address": address}  # for tests
 
     def start_watching(self, folder: Path | None = None):
         self.watcher = integration.DownloadWatcher(folder or integration.downloads_folder(),
