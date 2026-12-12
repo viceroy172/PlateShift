@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import REPO_URL, __version__, loadsheet
+from . import REPO_URL, __version__, changes, loadsheet
 from .convert import (ConversionError, analyse, convert, default_output, parse_plates, plate_names,
                       plate_output, process_choices, swap_layout, unique_output)
 from .price import cost_lines, parse_price, regional_currency
@@ -89,6 +89,8 @@ def build_parser() -> argparse.ArgumentParser:
     conv.add_argument("--pause-swap", action="store_true",
                       help="when there are more colours than toolheads, keep them all by pausing to "
                            "swap a spool where colours never print at the same height")
+    conv.add_argument("--changes", action="store_true",
+                      help="list every setting that was kept, adapted, replaced or left out")
     conv.add_argument("--load-sheet", action="store_true",
                       help='save "<output> - load sheet.txt" beside each file: what to load in each toolhead or slot')
     conv.add_argument("-t", "--test-slice", action="store_true",
@@ -235,6 +237,10 @@ def _convert(args, target, lib) -> int:
                 _err(f"{source.name}: unexpected problem ({type(exc).__name__}: {exc}). Please report this.")
                 break
             print("\n".join(report.lines()))
+            if args.changes:
+                print("\n".join(f"  {line}" for line in changes.lines(report.changes)))
+            else:
+                print(f"  {changes.summary(report.changes)} (list them with --changes)")
             sheet = loadsheet.write(report) if args.load_sheet else None
             if sheet:
                 print(f"  Load sheet: {sheet}")

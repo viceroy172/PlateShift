@@ -132,6 +132,15 @@ class ConvertCommandTests(unittest.TestCase):
         self.run_cli("convert", str(src), "-o", str(self.tmp / "plain.3mf"))
         self.assertFalse((self.tmp / "plain - load sheet.txt").exists())
 
+    def test_changes_are_listed_on_request(self):
+        src = write_project(self.tmp / "Dog.3mf", bambu_settings(), [[(128, 128)]])
+        code, out, _ = self.run_cli("convert", str(src), "-o", str(self.tmp / "a.3mf"))
+        self.assertEqual(code, 0)
+        self.assertIn("(list them with --changes)", out)
+        code, out, _ = self.run_cli("convert", str(src), "-o", str(self.tmp / "b.3mf"), "--changes")
+        self.assertIn("  From the new printer's profiles: ", out)
+        self.assertIn("  Start G-code: ", out)
+
     def test_chosen_plates_in_one_file(self):
         code, out, _ = self.run_cli("convert", str(self.three_plates()), "--plates", "1,3",
                                     "-o", str(self.tmp / "out.3mf"))

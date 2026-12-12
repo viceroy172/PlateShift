@@ -17,7 +17,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import REPO_URL, __version__, bugreport, catalogue, dnd, integration, loadsheet, sendprint, typeahead
+from . import REPO_URL, __version__, bugreport, catalogue, changes, dnd, integration, loadsheet, sendprint, typeahead
 from .icon_data import ICONS
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
 from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, mix_slicer,
@@ -1720,7 +1720,7 @@ class App:
                             break  # the same problem would stop every plate
                         converted.append(report.output)
                         summary = {"name": report.output.name, "warnings": list(report.warnings),
-                                   "swaps": report.swap_lines()}
+                                   "swaps": report.swap_lines(), "changes": list(report.changes)}
                         summary["output"] = report.output
                         summary["target"] = target
                         if self.settings.get("load_sheet", True):
@@ -1729,7 +1729,7 @@ class App:
                             except OSError as exc:
                                 summary["warnings"].append(f"couldn't save the load sheet ({exc})")
                         self.results.append(summary)
-                        lines = report.lines()
+                        lines = report.lines() + [f"  {changes.summary(report.changes)}"]
                         self.write(f"✓ {lines[0]}", "ok")
                         self.write("\n".join(lines[1:]))
                         step += 1
@@ -1841,9 +1841,37 @@ class App:
                        command=lambda: self.send_dialog(sendable[0])).pack(side="right", padx=(6, 0))
         if self.last_output is not None and any("error" not in r for r in results):
             ttk.Button(buttons, text="Show in folder", command=self.show_in_folder).pack(side="right", padx=6)
+        changed = [r for r in results if r.get("changes")]
+        if len(changed) == 1:
+            ttk.Button(buttons, text="Settings…",
+                       command=lambda: self.show_changes(changed[0])).pack(side="right", padx=(6, 0))
         win.bind("<Escape>", lambda e: win.destroy())
         win.bind("<Return>", lambda e: win.destroy())
         win.focus_set()
+
+    def show_changes(self, item: dict):
+        """every setting the conversion kept, adapted, replaced or left out"""
+        win = self.popup()
+        win.title(f"Settings: {item['name']}")
+        win.transient(self.root)
+        box = ttk.Frame(win, padding=12)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text=changes.summary(item["changes"]), font=ui_font(10, "bold")).pack(anchor="w")
+        frame = ttk.Frame(box)
+        frame.pack(fill="both", expand=True, pady=(8, 0))
+        text = tk.Text(frame, width=96, height=30, wrap="none", font=("Consolas", 9) if sys.platform == "win32"
+                       else ("Menlo", 10) if sys.platform == "darwin" else ("DejaVu Sans Mono", 9))
+        bar = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        text.tag_configure("head", font=ui_font(10, "bold"), spacing1=8)
+        for line in changes.lines(item["changes"]):
+            text.insert("end", line + "\n", () if line.startswith("  ") else ("head",))
+        text.configure(state="disabled")
+        ttk.Button(box, text="Close", command=win.destroy).pack(anchor="e", pady=(10, 0))
+        win.bind("<Escape>", lambda e: win.destroy())
+        self.changes_text = text  # for tests
 
     @staticmethod
     def result_lines(item: dict) -> list[tuple[str, str]]:

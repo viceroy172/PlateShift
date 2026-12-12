@@ -538,6 +538,33 @@ class WindowTests(unittest.TestCase):
         self.assertIn("six - Four.3mf", texts)
         self.assertIn("10 min  ·  50 g  ·  $1.00", texts)
 
+    def test_settings_window_and_load_sheet_after_converting(self):
+        app = self.app
+        app.printer.set(FOUR.label)
+        app.handle_files([self.six_colours()])
+        self.wait(lambda: self.panel_ready() and app.plan_target.toolheads == 4)
+        app.convert_plan()
+        self.wait(lambda: not app.busy and app.last_output is not None)
+        self.assertIn("Settings: ", self.log())
+        sheet = app.last_output.with_name(app.last_output.stem + " - load sheet.txt")
+        self.assertTrue(sheet.exists())
+        buttons = []
+
+        def walk(w):
+            for c in w.winfo_children():
+                if c.winfo_class() in ("Button", "TButton"):
+                    buttons.append(c)
+                walk(c)
+        walk(app.results_window)
+        settings = next(b for b in buttons if str(b.cget("text")) == "Settings…")
+        settings.invoke()
+        text = app.changes_text.get("1.0", "end")
+        self.assertIn("From the new printer's profiles", text)
+        # switched off in Options, no sheet next time
+        app.options()
+        app.options_vars["sheet"].set(False)
+        self.assertFalse(app.settings["load_sheet"])
+
     def test_send_to_printer(self):
         from plateshift import sendprint
         app = self.app

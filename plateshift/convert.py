@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import fit, heights, paint, preview, prusa, render, units
+from . import changes, fit, heights, paint, preview, prusa, render, units
 from .printers import Target
 from .profiles import ProfileLibrary, settings_only
 
@@ -202,6 +202,12 @@ class Report:
     names: dict[int, str] = field(default_factory=dict)   # source filament -> short name, for swaps
     mixes: list[Mix] = field(default_factory=list)
     mix_slicer: str = ""   # the slicer the mixes are written for
+    changes: list = field(default_factory=list)   # changes.Change, one per setting that changed
+    # for working out `changes`: which preset each setting came from, the print
+    # profile's values, and the settings carried over from the project
+    origins: dict = field(default_factory=dict, repr=False)
+    process_values: dict = field(default_factory=dict, repr=False)
+    carried: list = field(default_factory=list, repr=False)
 
     def swap_lines(self) -> list[str]:
         """when to load which spool, for colours that share a toolhead by swapping"""
@@ -1138,8 +1144,12 @@ def _rewrite_settings(src: dict, lib: ProfileLibrary, target: Target, overrides:
     else:
         keep = list(KEEP_PROCESS) + (list(KEEP_IF_SAME_NOZZLE) if same_nozzle else [])
     report.kept = changed = _carry_over(src, out, process_settings, keep, plan.merge)
+    report.process_values, report.carried = process_settings, list(keep)
 
     filament_settings = _filament_lists(out, src, chosen, reps)
+    report.origins = ({k: changes.FILAMENT for k in set().union(*filament_settings)}
+                      | {k: changes.PRINTER for k in settings_only(machine)}
+                      | {k: changes.PROCESS for k in process_settings})
     covered = (set(settings_only(machine)) | set(process_settings)
                | set().union(*filament_settings) | set(keep))
     filament_keys = set().union(*(settings_only(p) for p in plan.candidates)) if plan.candidates else set()
@@ -2271,4 +2281,7 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         job.check_fit(settings, new_box, plate_of, plate_count)
         job.drop_gcode()
         job.write(settings)
-        return job.report
+        r = job.report
+        r.changes = (changes.kept_over_profile(src, r.process_values, set(r.kept))
+                     + changes.compare(src, settings, set(r.carried), r.origins))
+        return r
