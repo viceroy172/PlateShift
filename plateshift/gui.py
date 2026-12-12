@@ -202,9 +202,13 @@ class App:
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, pady=(6, 0))
         page = self.convert_page = ttk.Frame(self.tabs)
+        self.log_page = ttk.Frame(self.tabs)
         self.printer_page = ttk.Frame(self.tabs, padding=12)
-        self.tabs.add(page, text="Convert")
-        self.tabs.add(self.printer_page, text="Printer")
+        self.options_page = ttk.Frame(self.tabs)
+        self.about_page = ttk.Frame(self.tabs)
+        for tab, text in ((page, "Convert"), (self.log_page, "Log"), (self.printer_page, "Printer"),
+                          (self.options_page, "Options"), (self.about_page, "About")):
+            self.tabs.add(tab, text=text)
         self.tabs.hide(self.printer_page)
         self.tabs.bind("<<NotebookTabChanged>>", lambda e: self.tab_changed())
 
@@ -264,8 +268,6 @@ class App:
         self.checker.grid(row=4, column=1, sticky="w", padx=8, pady=(4, 0))
         self.update_tester()
         self.update_processes()
-        ttk.Button(top, text="About", command=self.about).grid(row=1, column=2, sticky="e", pady=(8, 0))
-        ttk.Button(top, text="Options…", command=self.options).grid(row=2, column=2, sticky="e", pady=(8, 0))
         self.watcher = None
         if self.settings.get("watch_downloads"):
             root.after(1000, self.start_watching)
@@ -288,8 +290,9 @@ class App:
 
         self.plan_frame = ttk.Frame(page, padding=(12, 6, 12, 0))
 
-        status = ttk.Frame(page, padding=(12, 4, 12, 12))
-        status.pack(side="bottom", fill="x")
+        # below the tabs, so a conversion's progress shows whichever tab is open
+        status = ttk.Frame(root, padding=(12, 4, 12, 12))
+        status.pack(side="bottom", fill="x", before=self.tabs)
         self.progress = ttk.Progressbar(status, mode="determinate", length=160, style=self.progress_style)
         self.progress.pack(side="left")
         self.status = tk.Label(status, text="Ready. Choose files to convert.", anchor="w", fg=MUTED,
@@ -298,7 +301,7 @@ class App:
         self.show = ttk.Button(status, text="Show in folder", command=self.show_in_folder)
         self.open_button = ttk.Button(status, text="Open", command=self.open_last)
 
-        self.log_frame = ttk.Frame(page, padding=(12, 12, 12, 4))
+        self.log_frame = ttk.Frame(self.log_page, padding=(12, 12, 12, 4))
         self.log_frame.pack(fill="both", expand=True)
         self.log = tk.Text(self.log_frame, wrap="word", height=8, state="disabled", font=mono_font(9))
         self.log.tag_configure("ok", foreground=OK_COLOUR)
@@ -335,6 +338,7 @@ class App:
         self.screen = screen.Panel(self.printer_page)
         self.screen_conn = None
         self.screen_after = None
+        self.build_about()
         root.after(1500, self.camera_tick)
         root.after(300, self.fit_window)
         root.protocol("WM_DELETE_WINDOW", self.quit)
@@ -533,7 +537,7 @@ class App:
         self.plan_target = target
         for child in self.plan_frame.winfo_children():
             child.destroy()
-        self.plan_frame.pack(fill="x", before=self.log_frame)
+        self.plan_frame.pack(fill="both", expand=True)
         self.root.after_idle(self.fit_window)
 
         word = target.slot_word
@@ -1024,13 +1028,10 @@ class App:
         tk.Frame(root, bg=BRAND_BLUE, height=2).pack(fill="x")  # a thin blue rule under it
 
     def about(self):
-        if getattr(self, "about_window", None) is not None and self.about_window.winfo_exists():
-            self.about_window.lift()
-            return
-        win = self.about_window = self.popup()
-        win.title("About PlateShift")
-        win.resizable(False, False)
-        win.transient(self.root)
+        self.show_tab("about")
+
+    def build_about(self):
+        win = self.about_page
         band = tk.Frame(win, bg=BRAND_DARK, padx=24, pady=16)
         band.pack(fill="x")
         tk.Label(band, image=self.icons[48], bg=BRAND_DARK).pack(side="left")
@@ -1040,7 +1041,7 @@ class App:
         tk.Label(names, text=f"Version {__version__}", fg=BRAND_MUTED, bg=BRAND_DARK).pack(anchor="w")
         box = ttk.Frame(win, padding=(24, 16))
         box.pack(fill="both", expand=True)
-        ttk.Label(box, wraplength=380, justify="left",
+        ttk.Label(box, wraplength=560, justify="left",
                   text="Converts 3MF projects from Bambu Studio, MakerWorld, PrusaSlicer, Printables and Creality "
                        "Cloud so they open ready to print on another printer. Everything happens on this computer; "
                        "nothing is sent anywhere.").pack(
@@ -1049,29 +1050,28 @@ class App:
                         **({"bg": self.bg} if self.bg else {}))
         link.pack(anchor="w", pady=(10, 0))
         link.bind("<Button-1>", lambda e: webbrowser.open(REPO_URL))
-        ttk.Label(box, wraplength=380, justify="left", foreground=MUTED,
+        ttk.Label(box, wraplength=560, justify="left", foreground=MUTED,
                   text="Source code, help and new versions are on GitHub. Free software under the GNU AGPL "
                        "v3 or later. Not affiliated with Bambu Lab, MakerWorld, Prusa Research, Printables, "
                        "Flashforge, Creality or Snapmaker.").pack(
             anchor="w", pady=(10, 0))
         buttons = ttk.Frame(box)
-        buttons.pack(fill="x", pady=(14, 0))
-        ttk.Button(buttons, text="Close", command=win.destroy).pack(side="right")
-        ttk.Button(buttons, text="Licences…", command=self.licences).pack(side="right", padx=(0, 6))
+        buttons.pack(anchor="w", pady=(14, 0))
         ttk.Button(buttons, text="Report a problem…", command=self.report_problem).pack(side="left")
-        win.bind("<Escape>", lambda e: win.destroy())
+        ttk.Button(buttons, text="Licences…", command=self.licences).pack(side="left", padx=(6, 0))
 
     # --- options: open with, the downloads folder ---------------------------
 
     def options(self):
-        if getattr(self, "options_window", None) is not None and self.options_window.winfo_exists():
-            self.options_window.lift()
-            return
-        win = self.options_window = self.popup()
-        win.title("PlateShift options")
-        win.resizable(False, False)
-        win.transient(self.root)
-        box = ttk.Frame(win, padding=16)
+        self.show_tab("options")
+
+    def build_options(self):
+        """the options tab, made afresh each time it's opened: the camera address is the
+        chosen printer's"""
+        for child in self.options_page.winfo_children():
+            child.destroy()
+        win = self.root
+        box = ttk.Frame(self.options_page, padding=16)
         box.pack(fill="both", expand=True)
 
         ttk.Label(box, text="Open 3MF files with PlateShift", font=ui_font(10, "bold")).pack(anchor="w")
@@ -1124,7 +1124,7 @@ class App:
         ttk.Separator(box).pack(fill="x", pady=12)
         ttk.Label(box, text="Printer camera", font=ui_font(10, "bold")).pack(anchor="w")
         cam = tk.BooleanVar(value=bool(self.settings.get("show_camera", True)))
-        ttk.Checkbutton(box, variable=cam, text="Show the printer's camera in this window while it's online").pack(
+        ttk.Checkbutton(box, variable=cam, text="Show the printer's camera and screen in the Printer tab while it's online").pack(
             anchor="w", pady=(4, 0))
         target = self.target()
         saved = (self.settings.get("printer_hosts", {}).get(target.key) or {}).get("host", "")
@@ -1139,7 +1139,7 @@ class App:
             ttk.Label(row, text=f"{camera.name(target)} address").pack(side="left")
             ttk.Entry(row, textvariable=address, width=20).pack(side="left", padx=(8, 0))
             note = ("Its IP address, on the printer's screen under network settings. "
-                    + ("Its camera shows here." if camera.kind_for(target) == camera.MJPEG
+                    + ("Its camera shows in the Printer tab." if camera.kind_for(target) == camera.MJPEG
                        else "Its camera shows here through Edge or Chrome (in a window of its own on a Mac"
                             " or Linux); without either it opens in your browser."))
         else:
@@ -1191,8 +1191,6 @@ class App:
             self.settings["load_sheet"] = sheet.get()
             save_settings(self.settings)
         sheet.trace_add("write", sheet_changed)
-        ttk.Button(box, text="Close", command=win.destroy).pack(anchor="e", pady=(14, 0))
-        win.bind("<Escape>", lambda e: win.destroy())
         self.options_vars = {"watch": watch, "sheet": sheet, "camera": cam, "address": address}  # for tests
 
     def start_watching(self, folder: Path | None = None):
@@ -1521,7 +1519,8 @@ class App:
         return self.printer_tab_shown() and self.tabs.select() == str(self.printer_page)
 
     def show_tab(self, name: str):
-        page = {"convert": self.convert_page, "printer": self.printer_page}[name]
+        page = {"convert": self.convert_page, "log": self.log_page, "printer": self.printer_page,
+                "options": self.options_page, "about": self.about_page}[name]
         if page is self.printer_page and not self.printer_tab_shown():
             return
         self.tabs.select(page)
@@ -1529,6 +1528,8 @@ class App:
 
     def tab_changed(self):
         """the camera and printer screen only run while their tab is open"""
+        if self.tabs.select() == str(self.options_page):
+            self.build_options()
         want = self.cam_want
         if self.printer_tab_open() and want is not None:
             target, kind, host = want
@@ -2106,6 +2107,8 @@ class App:
         self.show_printer()
         if hasattr(self, "cam_panel"):
             self.camera_tick()
+        if hasattr(self, "options_vars") and self.tabs.select() == str(self.options_page):
+            self.build_options()   # the camera address is this printer's
         self.update_slicer_choices()
         self.update_tester()
         self.update_processes()
@@ -2181,6 +2184,7 @@ class App:
         prices, currency = dict(self.prices), self.currency_symbol()
         self.run_files = list(files)
         self.set_busy(True)
+        self.show_tab("log")   # watch it convert
         self.show.pack_forget()
         self.open_button.pack_forget()
         count = len(plates) if split and plates else len(files)

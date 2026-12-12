@@ -125,7 +125,7 @@ class WindowTests(unittest.TestCase):
                 if c.winfo_class() == "TButton":
                     buttons.append(c)
                 walk(c)
-        walk(self.app.about_window)
+        walk(self.app.about_page)
         next(b for b in buttons if str(b.cget("text")) == "Licences…").invoke()
         win = self.app.licences_window
         texts = []
@@ -158,9 +158,11 @@ class WindowTests(unittest.TestCase):
         self.gui.webbrowser.open, saved = opened.append, self.gui.webbrowser.open
         self.addCleanup(setattr, self.gui.webbrowser, "open", saved)
         self.app.about()
-        self.app.about()  # a second click brings the same window forward
-        windows = [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)]
-        self.assertEqual(len(windows), 1)
+        self.app.about()
+        # a tab, not a window of its own
+        self.assertEqual([w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)], [])
+        self.assertEqual(self.app.tabs.select(), str(self.app.about_page))
+        windows = [self.app.about_page]
         labels = {}
 
         def walk(w):
@@ -180,6 +182,8 @@ class WindowTests(unittest.TestCase):
         folder = self.tmp / "downloads"
         folder.mkdir()
         app.options()
+        self.assertEqual(app.tabs.select(), str(app.options_page))   # a tab, not a window
+        self.assertEqual([w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)], [])
         self.assertFalse(app.options_vars["watch"].get())
         app.start_watching(folder)
         src = self.six_colours()
@@ -544,6 +548,8 @@ class WindowTests(unittest.TestCase):
         app.handle_files([self.six_colours()])
         self.wait(lambda: self.panel_ready() and app.plan_target.toolheads == 4)
         app.convert_plan()
+        self.assertEqual(app.tabs.select(), str(app.log_page))    # converting shows the log
+        self.assertEqual(str(app.log.master.master), str(app.log_page))
         self.wait(lambda: not app.busy and app.last_output is not None)
         self.assertIn("Settings: ", self.log())
         sheet = app.last_output.with_name(app.last_output.stem + " - load sheet.txt")
@@ -613,7 +619,7 @@ class WindowTests(unittest.TestCase):
         app.printer.set(ONE.label)
         self.wait(lambda: not app.printer_tab_shown())
         self.assertFalse(streams[-1].running)
-        self.assertEqual(app.tabs.index(app.tabs.select()), 0)
+        self.assertEqual(app.tabs.select(), str(app.convert_page))
         # back, but the printer is off: no tab
         state["up"] = False
         app.printer.set(FOUR.label)
@@ -653,9 +659,19 @@ class WindowTests(unittest.TestCase):
         app.settings["printer_hosts"] = {FOUR.key: {"host": "192.168.1.50"}}
         app.printer.set(FOUR.label)
         self.wait(app.printer_tab_shown)
-        self.assertEqual(app.tabs.index(app.tabs.select()), 0)
+        self.assertEqual(app.tabs.select(), str(app.convert_page))
         app.after_send()
-        self.wait(lambda: app.tabs.index(app.tabs.select()) == 1)
+        self.wait(lambda: app.tabs.select() == str(app.printer_page))
+
+    def test_tabs(self):
+        app = self.app
+        names = [app.tabs.tab(t, "text") for t in app.tabs.tabs()]
+        self.assertEqual(names, ["Convert", "Log", "Printer", "Options", "About"])
+        self.assertFalse(app.printer_tab_shown())     # only while a printer's camera is reachable
+        self.assertEqual(app.tabs.select(), str(app.convert_page))
+        # the progress bar and status show whichever tab is open
+        self.assertNotIn(str(app.status), [str(w) for w in app.convert_page.winfo_children()])
+        self.assertFalse(str(app.status).startswith(str(app.tabs)))
 
     def test_minimum_window_size_fits_what_is_shown(self):
         size = self.gui.App.min_size
