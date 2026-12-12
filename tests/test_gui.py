@@ -615,6 +615,75 @@ class WindowTests(unittest.TestCase):
         self.root.update()
         self.assertFalse(bool(app.cam_panel.winfo_manager()))
 
+    def test_printer_screen_below_the_camera(self):
+        from plateshift import camera, jpeg
+        from test_screen import PRINTING
+        app = self.app
+
+        class FakeStream:
+            def __init__(self, host, on_frame, on_end):
+                self.on_frame, self.running = on_frame, False
+
+            def start(self):
+                self.running = True
+                self.on_frame(jpeg.ppm(2, 2, bytes([200, 0, 0] * 4)))
+                return self
+
+            def stop(self):
+                self.running = False
+
+        asked, reply = [], {"detail": PRINTING}
+
+        def detail(conn):
+            asked.append((conn.kind, conn.host, conn.serial, conn.check_code))
+            if isinstance(reply["detail"], Exception):
+                raise reply["detail"]
+            return reply["detail"]
+        g = self.gui
+        saved = (g.camera.kind_for, g.camera.online, g.camera.MjpegStream, g.sendprint.kind_for,
+                 g.sendprint.flashforge_detail, g.sendprint.flash_studio_printers)
+        g.camera.kind_for = lambda t: camera.MJPEG if t.key == FOUR.key else None
+        g.camera.online = lambda kind, host: True
+        g.camera.MjpegStream = FakeStream
+        g.sendprint.kind_for = lambda vendor, key="": "flashforge" if key == FOUR.key else None
+        g.sendprint.flashforge_detail = detail
+        g.sendprint.flash_studio_printers = lambda: []
+
+        def restore():
+            (g.camera.kind_for, g.camera.online, g.camera.MjpegStream, g.sendprint.kind_for,
+             g.sendprint.flashforge_detail, g.sendprint.flash_studio_printers) = saved
+        self.addCleanup(restore)
+
+        def texts():
+            c = app.screen.canvas
+            return [c.itemcget(i, "text") for i in c.find_all() if c.type(i) == "text"]
+        # no serial number and check code yet: the camera shows, the screen doesn't
+        app.settings["printer_hosts"] = {FOUR.key: {"host": "192.168.1.50"}}
+        app.printer.set(FOUR.label)
+        self.wait(lambda: bool(app.cam_panel.winfo_manager()))
+        self.assertFalse(bool(app.screen.frame.winfo_manager()))
+        # with them, the printer's screen appears below the camera and keeps up
+        app.settings["printer_hosts"] = {FOUR.key: {"host": "192.168.1.50", "serial": "SN1", "check_code": "c0de"}}
+        app.printer.set(ONE.label)
+        app.printer.set(FOUR.label)
+        self.wait(lambda: bool(app.screen.frame.winfo_manager()) and "Printing" in texts())
+        self.assertEqual(asked[-1], ("flashforge", "192.168.1.50", "SN1", "c0de"))
+        self.assertIn("42%", texts())
+        self.assertEqual(str(app.screen.frame.master), str(app.cam_panel))
+        reply["detail"] = g.sendprint.SendError("no reply")
+        app.screen_poll()
+        self.wait(lambda: any("no reply" in t for t in texts()))
+        # another printer: gone, and no more asking
+        app.printer.set(ONE.label)
+        self.wait(lambda: not bool(app.cam_panel.winfo_manager()))
+        self.assertIsNone(app.screen_after)
+        count = len(asked)
+        app.screen_poll()
+        for _ in range(10):
+            self.root.update()
+            time.sleep(0.02)
+        self.assertEqual(len(asked), count)
+
     def test_camera_address_in_options(self):
         from plateshift import camera
         app = self.app

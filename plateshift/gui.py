@@ -17,7 +17,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, dock, inputs, integration, loadsheet,
+from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, dock, inputs, integration, loadsheet, screen,
                sendprint, typeahead)
 from .icon_data import ICONS
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
@@ -317,6 +317,10 @@ class App:
         self.cam_stream = None
         self.cam_current = None   # (printer key, address, kind) being shown
         self.cam_after = None
+        # the printer's own screen below its camera: temperatures, filaments, the job
+        self.screen = screen.Panel(self.cam_panel)
+        self.screen_conn = None
+        self.screen_after = None
         root.after(1500, self.camera_tick)
         root.protocol("WM_DELETE_WINDOW", self.quit)
 
@@ -1498,6 +1502,7 @@ class App:
         self.camera_close_app()
         if want is None:
             self.cam_current = None
+            self.screen_stop()
             self.cam_panel.pack_forget()
             return
         target, kind, host = want
@@ -1525,8 +1530,56 @@ class App:
             self.cam_stream = stream.start()
         else:
             self.camera_app(target, host)
+        self.screen_start(target, host)
         if not self.cam_panel.winfo_manager():
             self.cam_panel.pack(side="right", fill="y", before=self.log)
+
+    # --- the printer's screen -----------------------------------------------
+
+    def screen_start(self, target, host: str):
+        """a Flashforge reports its status to anyone with its serial number and check code"""
+        self.screen_stop()
+        if sendprint.kind_for(target.vendor, target.key) != "flashforge":
+            return
+        saved = self.settings.get("printer_hosts", {}).get(target.key) or {}
+        serial, check = saved.get("serial", ""), saved.get("check_code", "")
+        if not (serial and check):
+            known = sendprint.flash_studio_match(target.label, sendprint.flash_studio_printers())
+            if known:
+                serial, check = known["serial"], known["check_code"]
+        if not (serial and check):
+            return
+        self.screen_conn = sendprint.Connection("flashforge", host, serial, check)
+        self.screen_model = camera.name(target)
+        self.screen.offline("Asking the printer…", self.screen_model)
+        self.screen.frame.pack(pady=(8, 0), anchor="n")
+        self.screen_poll()
+
+    def screen_stop(self):
+        self.screen_conn = None
+        if self.screen_after is not None:
+            self.root.after_cancel(self.screen_after)
+            self.screen_after = None
+        self.screen.frame.pack_forget()
+
+    def screen_poll(self):
+        """ask again every 3 s while it's shown"""
+        conn = self.screen_conn
+        if conn is None:
+            return
+        if self.screen_after is not None:
+            self.root.after_cancel(self.screen_after)
+        self.screen_after = self.root.after(3000, self.screen_poll)
+
+        def work():
+            try:
+                status = screen.Status.from_detail(sendprint.flashforge_detail(conn))
+                show = lambda: self.screen.show(status)  # noqa: E731
+            except Exception as exc:  # no reply, wrong check code...: say so, keep asking
+                text = str(exc) or type(exc).__name__
+                show = lambda: self.screen.offline(text, self.screen_model)  # noqa: E731
+            self.later(lambda: self.screen_conn is conn and show())
+        threading.Thread(target=work, daemon=True).start()
 
     def camera_app(self, target, host):
         """a K1's camera: the browser's app window, docked in the panel on Windows,
@@ -1583,6 +1636,7 @@ class App:
 
     def quit(self):
         """closing PlateShift closes its camera window too"""
+        self.screen_conn = None
         if self.cam_stream is not None:
             self.cam_stream.stop()
         app = self.cam_app
