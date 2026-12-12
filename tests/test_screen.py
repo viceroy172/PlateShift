@@ -30,7 +30,16 @@ IDLE = {
 PRINTING = dict(IDLE, status="printing", printFileName="C5P_logo-06_PLA - plate 1.gcode",
                 printProgress=0.42, printLayer=6, targetPrintLayer=13, estimatedTime=1065, printDuration=450,
                 nozzleTargetTemps=[220, 0, 0, 0], nozzleTemps=[219.6, 29, 29, 29], platTargetTemp=60,
-                platTemp=59.8, matlStationInfo=dict(IDLE["matlStationInfo"], currentSlot=1))
+                platTemp=59.8, matlStationInfo=dict(IDLE["matlStationInfo"], currentSlot=1),
+                estimatedRightWeight=18.4, estimatedLeftWeight=0.0, estimatedRightLen=6150,
+                coolingFanSpeed=100, chamberFanSpeed=40, internalFanStatus="open", externalFanStatus="close",
+                printSpeedAdjust=120, zAxisCompensation=0.05,
+                printFileThumbUrl="http://192.168.1.9:8898/getThum")
+
+# a 2 x 2 red PNG, as the printer's /getThum sends a job's picture
+THUMB = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a730000001049444154789c63f8cfc000"
+    "440c100a001fee03fd8b5f14d40000000049454e44ae426082")
 
 # an Adventurer 5M: one nozzle, no material station, temperatures in the older fields
 ONE_NOZZLE = {"model": "Adventurer 5M", "status": "ready", "rightTemp": 31, "rightTargetTemp": 0,
@@ -61,6 +70,22 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(s.remaining, 1065)       # the printer's estimatedTime is already what's left
         self.assertEqual((s.nozzles[0].current, s.nozzles[0].target), (220, 220))   # rounded
         self.assertEqual(s.active_slot, 1)
+
+    def test_more_of_the_job(self):
+        import datetime
+        s = screen.Status.from_detail(PRINTING)
+        self.assertEqual(s.grams_left, 18)
+        self.assertEqual(s.speed, 120)
+        self.assertEqual(s.z_offset, 0.05)
+        self.assertEqual((s.part_fan, s.chamber_fan, s.internal_fan, s.external_fan), (100, 40, True, False))
+        self.assertEqual(s.thumb_url, "http://192.168.1.9:8898/getThum")
+        now = datetime.datetime(2026, 12, 12, 21, 30)
+        self.assertEqual(screen.finish_time(1065, now), "21:47")
+        self.assertEqual(screen.finish_time(5 * 3600, now), "tomorrow 02:30")
+        self.assertEqual(screen.finish_time(None, now), "")
+        # paused: the countdown is frozen, so no finish time
+        self.assertEqual(screen.Status.from_detail(dict(PRINTING, status="paused")).finishing, False)
+        self.assertTrue(s.finishing)
 
     def test_time_and_temperature_text(self):
         self.assertEqual(screen.duration(615), "0h 10min")
@@ -138,6 +163,23 @@ class PanelTests(unittest.TestCase):
         fills = {panel.canvas.itemcget(i, "fill").upper() for i in panel.canvas.find_all()
                  if panel.canvas.type(i) == "oval"}
         self.assertTrue({"#F82D29", "#21CC3D", "#1B1B1B"} <= fills)
+
+    def test_draws_the_rest_of_the_job(self):
+        panel = screen.Panel(self.root)
+        panel.show(screen.Status.from_detail(PRINTING))
+        texts = " ".join(self.texts(panel))
+        for bit in ("18 g left", "Done at", "Speed 120%", "Z +0.05 mm", "Part fan 100%", "Chamber fan 40%",
+                    "Internal fan on", "External fan off"):
+            self.assertIn(bit, texts)
+        self.assertEqual([i for i in panel.canvas.find_all() if panel.canvas.type(i) == "image"], [])
+        panel.set_thumbnail(THUMB)
+        panel.show(screen.Status.from_detail(PRINTING))
+        self.assertEqual(len([i for i in panel.canvas.find_all() if panel.canvas.type(i) == "image"]), 1)
+        panel.set_thumbnail(b"not a picture")      # a bad one is left out, not an error
+        panel.show(screen.Status.from_detail(PRINTING))
+        # idle: no job, so no picture
+        panel.show(screen.Status.from_detail(IDLE))
+        self.assertEqual([i for i in panel.canvas.find_all() if panel.canvas.type(i) == "image"], [])
 
     def test_idle_has_no_job_and_updates_in_place(self):
         panel = screen.Panel(self.root)

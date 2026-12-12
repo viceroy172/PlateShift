@@ -154,6 +154,22 @@ class SendTests(unittest.TestCase):
         with self.assertRaisesRegex(sendprint.SendError, "Not allowed"):
             sendprint.flashforge_clear(sendprint.Connection("flashforge", "192.168.1.9", "SN1", "c0de"))
 
+    def test_flashforge_thumbnail(self):
+        asked = []
+        real = sendprint._request
+
+        def fake(host, port, method, path, headers, body, timeout):
+            asked.append((host, port, method, path))
+            return 200, b"\x89PNG\r\n\x1a\nrest"
+        sendprint._request = fake
+        self.addCleanup(setattr, sendprint, "_request", real)
+        self.assertTrue(sendprint.flashforge_thumbnail("http://192.168.1.9:8898/getThum").startswith(b"\x89PNG"))
+        self.assertEqual(asked, [("192.168.1.9", 8898, "GET", "/getThum")])
+        # not a picture, or not from the printer's own address: nothing
+        sendprint._request = lambda *a: (200, b"<html>")
+        self.assertIsNone(sendprint.flashforge_thumbnail("http://192.168.1.9:8898/getThum"))
+        self.assertIsNone(sendprint.flashforge_thumbnail("ftp://elsewhere/x"))
+
     def test_unreachable_printer(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))

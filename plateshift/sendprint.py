@@ -154,6 +154,18 @@ def flashforge_control(conn: Connection, cmd: str, args: dict) -> dict:
     return _flashforge_reply(code, data)
 
 
+def flashforge_thumbnail(url: str) -> bytes | None:
+    """the picture of the job the printer is on (its printFileThumbUrl), or None"""
+    match = re.match(r"http://([^/:]+)(?::(\d+))?(/[^\s]*)$", url or "")
+    if not match:
+        return None
+    try:
+        code, data = _request(match.group(1), int(match.group(2) or 80), "GET", match.group(3), {}, b"", TIMEOUT)
+    except (SendError, OSError, ValueError):
+        return None
+    return data if code == 200 and data.startswith(b"\x89PNG\r\n\x1a\n") else None
+
+
 def flashforge_clear(conn: Connection) -> None:
     """what pressing OK on the printer's "print finished" or "cancelled" message does:
     the printer takes the bed as clear and is ready for the next print"""

@@ -18,7 +18,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, dock, inputs, integration, loadsheet, screen,
+from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, dock, inputs, integration, loadsheet, notify, screen,
                sendprint, typeahead)
 from .icon_data import ICONS
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
@@ -337,6 +337,7 @@ class App:
         # the printer's own screen: temperatures, filaments, the job
         self.screen = screen.Panel(self.printer_page, on_clear=self.screen_clear)
         self.screen_conn = None
+        self.screen_for = None
         self.screen_after = None
         self.build_about()
         root.after(1500, self.camera_tick)
@@ -1147,6 +1148,15 @@ class App:
         cam_note = ttk.Label(box, foreground=MUTED, wraplength=440, justify="left", text=note)
         cam_note.pack(anchor="w", pady=(2, 0))
 
+        told = tk.BooleanVar(value=bool(self.settings.get("notify_prints", True)))
+        ttk.Checkbutton(box, variable=told, text="Tell me when a print finishes, is cancelled or stops with an "
+                                                 "error").pack(anchor="w", pady=(8, 0))
+
+        def told_changed(*_):
+            self.settings["notify_prints"] = told.get()
+            save_settings(self.settings)
+        told.trace_add("write", told_changed)
+
         def cam_changed(*_):
             self.settings["show_camera"] = cam.get()
             save_settings(self.settings)
@@ -1191,7 +1201,8 @@ class App:
             self.settings["load_sheet"] = sheet.get()
             save_settings(self.settings)
         sheet.trace_add("write", sheet_changed)
-        self.options_vars = {"watch": watch, "sheet": sheet, "camera": cam, "address": address}  # for tests
+        self.options_vars = {"watch": watch, "sheet": sheet, "camera": cam, "address": address,
+                             "notify": told}  # for tests
 
     def start_watching(self, folder: Path | None = None):
         self.watcher = integration.DownloadWatcher(folder or integration.downloads_folder(),
@@ -1549,9 +1560,13 @@ class App:
                     self.tabs.select(self.convert_page)
                 self.tabs.hide(self.printer_page)
             self.camera_show(None)
+            self.screen_stop()
             return
         if not self.printer_tab_shown():
             self.tabs.add(self.printer_page)   # a hidden tab comes back in its place
+        target, kind, host = want
+        if self.screen_for != (target.key, host):
+            self.screen_start(target, host)   # asked even with the tab closed: to tell when a print ends
         if self.cam_switch:
             self.cam_switch = False
             self.tabs.select(self.printer_page)
@@ -1572,7 +1587,6 @@ class App:
         self.camera_close_app()
         if want is None:
             self.cam_current = None
-            self.screen_stop()
             return
         target, kind, host = want
         if self.cam_closed_by_user and self.cam_closed_by_user[0] != target.key:
@@ -1599,13 +1613,13 @@ class App:
             self.cam_stream = stream.start()
         else:
             self.camera_app(target, host)
-        self.screen_start(target, host)
 
     # --- the printer's screen -----------------------------------------------
 
     def screen_start(self, target, host: str):
         """a Flashforge reports its status to anyone with its serial number and check code"""
         self.screen_stop()
+        self.screen_for = (target.key, host)
         if sendprint.kind_for(target.vendor, target.key) != "flashforge":
             return
         saved = self.settings.get("printer_hosts", {}).get(target.key) or {}
@@ -1624,6 +1638,10 @@ class App:
 
     def screen_stop(self):
         self.screen_conn = None
+        self.screen_for = None
+        self.screen_seen = None        # the last state, to tell when a print ends
+        self.screen_thumb_job = None   # whose picture is shown
+        self.screen.set_thumbnail(None)
         if self.screen_after is not None:
             self.root.after_cancel(self.screen_after)
             self.screen_after = None
@@ -1636,14 +1654,19 @@ class App:
             return
         if self.screen_after is not None:
             self.root.after_cancel(self.screen_after)
-        self.screen_after = self.root.after(3000, self.screen_poll)
+        # every 3 s while you're watching; with the tab closed, every 10 s is enough to tell you
+        self.screen_after = self.root.after(3000 if self.printer_tab_open() else 10000, self.screen_poll)
+        shown_job = self.screen_thumb_job
 
         def work():
+            thumb = None
             try:
                 status = screen.Status.from_detail(sendprint.flashforge_detail(conn))
+                if status.busy and status.thumb_url and status.job != shown_job:
+                    thumb = (status.job, sendprint.flashforge_thumbnail(status.thumb_url))
             except Exception as exc:  # no reply, wrong check code...: say so, keep asking
                 status = str(exc) or type(exc).__name__
-            self.later(lambda: self.screen_shown(status, conn))
+            self.later(lambda: self.screen_shown(status, conn, thumb))
         threading.Thread(target=work, daemon=True).start()
 
     def screen_clear(self):
@@ -1670,17 +1693,41 @@ class App:
             self.later(lambda: self.screen_conn is conn and self.screen_poll())
         threading.Thread(target=work, daemon=True).start()
 
-    def screen_shown(self, status, conn):
-        """a reply for the printer still shown: draw it, and make room for it"""
+    def screen_shown(self, status, conn, thumb=None):
+        """a reply for the printer still shown: draw it, make room for it, and say when a print ends"""
         if self.screen_conn is not conn:
             return
+        if thumb is not None:
+            self.screen_thumb_job = thumb[0]
+            self.screen.set_thumbnail(thumb[1])
         if isinstance(status, str):
             self.screen_status = None
             self.screen.offline(status, self.screen_model)
         else:
             self.screen_status = status
+            self.screen_told(status, conn)
             self.screen.show(status)
         self.fit_window()
+
+    def screen_told(self, status, conn):
+        """a desktop notification when a print finishes, is cancelled or stops with an error"""
+        last = getattr(self, "screen_seen", None)
+        seen = last[1] if last and last[0] is conn else None   # another printer: nothing seen yet
+        now = (status.raw, status.error)
+        if status.busy and status.job:
+            self.screen_job = status.job
+        self.screen_seen = (conn, now)
+        if seen is None or seen == now or not self.settings.get("notify_prints", True):
+            return   # the first look isn't news, nor is the same state again
+        printer, job = getattr(self, "screen_model", "") or "The printer", getattr(self, "screen_job", "")
+        if status.error and status.error != seen[1]:
+            notify.show(f"{printer}: {status.error}", f"{status.error_text}. "
+                        + ("It needs someone at the printer." if status.needs_someone
+                           else "Slice it again, then press OK on the printer."))
+        elif status.raw == "completed" and seen[0] != "completed":
+            notify.show(f"Print finished on the {printer}", job or "The print is done.")
+        elif status.raw in ("cancel", "canceled", "cancelled") and seen[0] not in ("cancel", "canceled", "cancelled"):
+            notify.show(f"Print cancelled on the {printer}", job or "The print was cancelled.")
 
     @staticmethod
     def grown(height: int, top: int, room: int, need: int, screen_height: int) -> tuple[int, int]:

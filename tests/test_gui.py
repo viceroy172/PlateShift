@@ -194,6 +194,10 @@ class WindowTests(unittest.TestCase):
         self.assertIn("New download: Dragon.3mf", self.log())
         app.stop_watching()
         self.assertIsNone(app.watcher)
+        # notifications of finished prints: on unless switched off
+        self.assertTrue(app.options_vars["notify"].get())
+        app.options_vars["notify"].set(False)
+        self.assertFalse(json.loads((self.tmp / "settings.json").read_text())["notify_prints"])
         # the option is remembered
         app.options_vars["watch"].set(True)
         self.assertTrue(json.loads((self.tmp / "settings.json").read_text())["watch_downloads"])
@@ -688,8 +692,9 @@ class WindowTests(unittest.TestCase):
 
     def test_printer_screen_below_the_camera(self):
         from plateshift import camera, jpeg
-        from test_screen import PRINTING
+        from test_screen import PRINTING, THUMB
         app = self.app
+        thumbs = []
 
         class FakeStream:
             def __init__(self, host, on_frame, on_end, **kw):
@@ -712,7 +717,8 @@ class WindowTests(unittest.TestCase):
             return reply["detail"]
         g = self.gui
         saved = (g.camera.kind_for, g.camera.online, g.camera.MjpegStream, g.sendprint.kind_for,
-                 g.sendprint.flashforge_detail, g.sendprint.flash_studio_printers)
+                 g.sendprint.flashforge_detail, g.sendprint.flash_studio_printers, g.sendprint.flashforge_thumbnail)
+        g.sendprint.flashforge_thumbnail = lambda url: thumbs.append(url) or THUMB
         g.camera.kind_for = lambda t: camera.MJPEG if t.key == FOUR.key else None
         g.camera.online = lambda kind, host: True
         g.camera.MjpegStream = FakeStream
@@ -722,7 +728,7 @@ class WindowTests(unittest.TestCase):
 
         def restore():
             (g.camera.kind_for, g.camera.online, g.camera.MjpegStream, g.sendprint.kind_for,
-             g.sendprint.flashforge_detail, g.sendprint.flash_studio_printers) = saved
+             g.sendprint.flashforge_detail, g.sendprint.flash_studio_printers, g.sendprint.flashforge_thumbnail) = saved
         self.addCleanup(restore)
 
         def texts():
@@ -745,12 +751,20 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(asked[-1], ("flashforge", "192.168.1.50", "SN1", "c0de"))
         self.assertIn("42%", texts())
         self.assertEqual(str(app.screen.frame.master), str(app.printer_page))
+        # the job's picture, fetched once per job
+        self.wait(lambda: app.screen.thumb is not None)
+        app.screen_poll()
+        self.wait(lambda: len(asked) >= 3)
+        self.assertEqual(thumbs, ["http://192.168.1.9:8898/getThum"])
         reply["detail"] = g.sendprint.SendError("no reply")
         app.screen_poll()
         self.wait(lambda: any("no reply" in t for t in texts()))
-        # back to converting: no more asking
+        # back to converting: the camera stops, but the printer is still asked now and then,
+        # so a finished print or an error can still be told
         app.show_tab("convert")
-        self.wait(lambda: app.screen_after is None)
+        self.wait(lambda: app.cam_stream is None)
+        self.assertIsNotNone(app.screen_conn)
+        self.assertIsNotNone(app.screen_after)
         # another printer: gone, and no more asking
         app.show_tab("printer")
         app.printer.set(ONE.label)
@@ -762,6 +776,44 @@ class WindowTests(unittest.TestCase):
             self.root.update()
             time.sleep(0.02)
         self.assertEqual(len(asked), count)
+
+    def test_tells_you_when_a_print_ends(self):
+        from test_screen import PRINTING, IDLE
+        from plateshift import screen as screen_module
+        app = self.app
+        told = []
+        saved = self.gui.notify.show
+        self.gui.notify.show = lambda title, text: told.append((title, text))
+        self.addCleanup(setattr, self.gui.notify, "show", saved)
+        conn = app.screen_conn = object()
+        app.screen_model = "Creator 5 Pro"
+
+        def status(**changes):
+            app.screen_shown(screen_module.Status.from_detail(dict(PRINTING, **changes)), conn)
+        status()                                   # printing: nothing to tell
+        status(status="completed")
+        self.assertEqual(len(told), 1)
+        self.assertIn("finished", told[0][0].lower())
+        self.assertIn("C5P_logo-06_PLA", told[0][1])
+        status(status="completed")                 # still finished: told once
+        self.assertEqual(len(told), 1)
+        status(status="pausing", errorCode="E0162")
+        self.assertEqual(len(told), 2)
+        self.assertIn("E0162", told[1][0] + told[1][1])
+        self.assertIn("Filament runout", told[1][1])
+        status(status="printing")
+        status(status="cancel")
+        self.assertIn("cancelled", told[2][0].lower())
+        # the first look at a printer that's already finished isn't news
+        told.clear()
+        conn = app.screen_conn = object()
+        app.screen_shown(screen_module.Status.from_detail(dict(IDLE, status="completed")), conn)
+        self.assertEqual(told, [])
+        # switched off in Options
+        app.settings["notify_prints"] = False
+        status(status="printing")
+        status(status="completed")
+        self.assertEqual(told, [])
 
     def test_window_grows_to_fit_the_camera_and_screen(self):
         grow = self.gui.App.grown

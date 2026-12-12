@@ -8,6 +8,7 @@ in PlateShift's own drawing: nothing of the printer maker's artwork is copied.""
 
 from __future__ import annotations
 
+import datetime
 import tkinter as tk
 import tkinter.font as tkfont
 from dataclasses import dataclass, field
@@ -57,6 +58,7 @@ BUSY = {"printing", "pausing", "paused", "heating", "preparing", "busy", "calibr
 BACK, HEAD, TILE, TEXT, SOFT, ACCENT, WARN, BAR, ERROR = (
     "#123844", "#0d2a33", "#1f5868", "#ffffff", "#a9d6e3", "#5fd3f3", "#ffb454", "#0b2229", "#a8323a")
 WIDTH = 320
+THUMB = 64   # the job's picture, at most this many pixels across
 
 
 def _number(value) -> float | None:
@@ -77,6 +79,18 @@ def duration(seconds) -> str:
         return ""
     minutes = int(max(seconds, 0)) // 60
     return f"{minutes // 60}h {minutes % 60}min"
+
+
+def finish_time(remaining, now: datetime.datetime | None = None) -> str:
+    """when a print with this much time left will be done: 21:47, or tomorrow 02:30"""
+    remaining = _number(remaining)
+    if remaining is None:
+        return ""
+    now = now or datetime.datetime.now()
+    done = now + datetime.timedelta(seconds=remaining)
+    days = (done.date() - now.date()).days
+    clock = done.strftime("%H:%M")
+    return clock if days == 0 else f"tomorrow {clock}" if days == 1 else done.strftime("%a %H:%M")
 
 
 @dataclass
@@ -116,20 +130,33 @@ class Status:
     slots: list[Filament] = field(default_factory=list)
     active_slot: int = 0
     light: bool | None = None
+    door_open: bool | None = None
+    speed: int | None = None
+    z_offset: float | None = None
+    grams_left: int | None = None
+    thumb_url: str = ""
+    part_fan: int | None = None
+    chamber_fan: int | None = None
+    internal_fan: bool | None = None
+    external_fan: bool | None = None
+    raw: str = ""
 
     @property
     def needs_someone(self) -> bool:
         """an error only someone at the printer can put right"""
         return bool(self.error) and self.error not in REMOTE
-    door_open: bool | None = None
-    speed: int | None = None
+
+    @property
+    def finishing(self) -> bool:
+        """printing, so the countdown is running (paused or heating, it's frozen)"""
+        return self.raw == "printing" and self.remaining is not None
 
     @classmethod
     def from_detail(cls, d: dict) -> "Status":
         raw = str(d.get("status") or "").strip().lower()
         s = cls(model=str(d.get("model") or ""),
                 state=STATES.get(raw, raw.replace("_", " ").capitalize()),
-                busy=raw in BUSY, clearable=raw in CLEARABLE)
+                busy=raw in BUSY, clearable=raw in CLEARABLE, raw=raw)
         code = str(d.get("errorCode") or "").strip().upper()
         digits = code[1:] if code.startswith("E") else code
         if digits.isdigit() and int(digits):
@@ -160,6 +187,14 @@ class Status:
             s.door_open = str(d["doorStatus"]).lower() == "open"
         speed = _number(d.get("printSpeedAdjust"))
         s.speed = None if speed is None else round(speed)
+        z = _number(d.get("zAxisCompensation"))
+        s.z_offset = None if z is None else round(z, 3)
+        for name, key in (("part_fan", "coolingFanSpeed"), ("chamber_fan", "chamberFanSpeed")):
+            value = _number(d.get(key))
+            setattr(s, name, None if value is None else round(value))
+        for name, key in (("internal_fan", "internalFanStatus"), ("external_fan", "externalFanStatus")):
+            if d.get(key) is not None:
+                setattr(s, name, str(d[key]).lower() == "open")
         if s.busy:
             name = str(d.get("printFileName") or "")
             for ending in (".gcode", ".gx", ".3mf"):
@@ -172,6 +207,9 @@ class Status:
             left = _number(d.get("estimatedTime"))   # already the time left, counting down
             if left is not None:
                 s.remaining = int(max(left, 0))
+            weight = sum(_number(d.get(k)) or 0 for k in ("estimatedLeftWeight", "estimatedRightWeight"))
+            s.grams_left = round(weight) if weight > 0 else None
+            s.thumb_url = str(d.get("printFileThumbUrl") or "")
             layer, layers = _number(d.get("printLayer")), _number(d.get("targetPrintLayer"))
             s.layer = None if layer is None else int(layer)
             s.layers = None if not layers else int(layers)
@@ -191,6 +229,7 @@ class Panel:
         self.clear_button = tk.Button(self.frame, text="Clear and set to Ready…", command=self._clear,
                                       bg=TILE, fg=TEXT, activebackground=ACCENT, activeforeground=HEAD,
                                       relief="flat", padx=10, pady=4, cursor="hand2")
+        self.thumb = None   # the job's picture, from the printer
         family = tkfont.nametofont("TkDefaultFont").actual("family")
         self.big = tkfont.Font(family=family, size=12, weight="bold")
         self.bold = tkfont.Font(family=family, size=9, weight="bold")
@@ -233,6 +272,18 @@ class Panel:
         else:
             self.clear_button.pack_forget()
 
+    def set_thumbnail(self, png: bytes | None):
+        """the job's picture (a PNG from the printer), shrunk to fit the job box"""
+        self.thumb = None
+        if not png:
+            return
+        try:
+            image = tk.PhotoImage(data=png)
+        except tk.TclError:
+            return   # not a picture Tk can read: shown without one
+        step = max(1, -(-max(image.width(), image.height()) // THUMB))
+        self.thumb = image.subsample(step) if step > 1 else image
+
     def offline(self, message: str, model: str = ""):
         self._clearing(False)
         y = self._header(model, "Offline", WARN)
@@ -249,16 +300,21 @@ class Panel:
         y = self._temperatures(s, y)
         if s.slots:
             y = self._filaments(s, y)
-        notes = []
-        if s.light is not None:
-            notes.append(f"Light {'on' if s.light else 'off'}")
-        if s.door_open is not None:
-            notes.append(f"Door {'open' if s.door_open else 'closed'}")
-        if s.busy and s.speed is not None:
-            notes.append(f"Speed {s.speed}%")
-        if notes:
-            self._text(WIDTH // 2, y + 2, "  ·  ".join(notes), self.small, SOFT, anchor="n")
-            y += 18
+        lines = []
+        if s.busy:
+            lines.append([f"Speed {s.speed}%" if s.speed is not None else "",
+                          f"Z {s.z_offset:+.2f} mm" if s.z_offset is not None else ""])
+        lines.append([f"Part fan {s.part_fan}%" if s.part_fan is not None else "",
+                      f"Chamber fan {s.chamber_fan}%" if s.chamber_fan is not None else ""])
+        lines.append([f"Internal fan {'on' if s.internal_fan else 'off'}" if s.internal_fan is not None else "",
+                      f"External fan {'on' if s.external_fan else 'off'}" if s.external_fan is not None else ""])
+        lines.append([f"Light {'on' if s.light else 'off'}" if s.light is not None else "",
+                      f"Door {'open' if s.door_open else 'closed'}" if s.door_open is not None else ""])
+        for bits in lines:
+            text = "  ·  ".join(b for b in bits if b)
+            if text:
+                self._text(WIDTH // 2, y + 2, text, self.small, SOFT, anchor="n")
+                y += 16
         self.canvas.configure(height=y + 2)
         self.clear_button.configure(text="Clear the message…" if s.error else "Clear and set to Ready…")
         self._clearing(s.clearable)
@@ -271,21 +327,34 @@ class Panel:
         return y + 50
 
     def _job(self, s: Status, y: int) -> int:
-        self._tile(2, y, WIDTH - 4, 62)
-        self._text(10, y + 5, self._fit(s.job or "Print", self.bold, WIDTH - 20), self.bold)
-        line = y + 24
+        height = 80
+        self._tile(2, y, WIDTH - 4, height)
+        left = 10
+        if self.thumb is not None:
+            self.canvas.create_image(10 + THUMB // 2, y + 6 + THUMB // 2, image=self.thumb)
+            left = 18 + THUMB
+        self._text(left, y + 5, self._fit(s.job or "Print", self.bold, WIDTH - left - 10), self.bold)
+        line = y + 23
         if s.remaining is not None:
-            self._text(10, line, f"Remaining: {duration(s.remaining)}", self.small, SOFT)
+            self._text(left, line, f"Remaining: {duration(s.remaining)}", self.small, SOFT)
         if s.percent is not None:
             self._text(WIDTH - 10, line, f"{s.percent}%", self.bold, anchor="ne")
-        bar = y + 42
-        self.canvas.create_rectangle(10, bar, WIDTH - 10, bar + 5, fill=BAR, outline=BAR)
+        line += 15
+        extra = []
+        if s.finishing:
+            extra.append(f"Done at {finish_time(s.remaining)}")
+        if s.grams_left is not None:
+            extra.append(f"{s.grams_left} g left")
+        if extra:
+            self._text(left, line, "  ·  ".join(extra), self.small, SOFT)
+        bar = y + 56
+        self.canvas.create_rectangle(left, bar, WIDTH - 10, bar + 5, fill=BAR, outline=BAR)
         if s.percent:
-            right = 10 + (WIDTH - 20) * min(max(s.percent, 0), 100) / 100
-            self.canvas.create_rectangle(10, bar, right, bar + 5, fill=ACCENT, outline=ACCENT)
+            right = left + (WIDTH - 10 - left) * min(max(s.percent, 0), 100) / 100
+            self.canvas.create_rectangle(left, bar, right, bar + 5, fill=ACCENT, outline=ACCENT)
         if s.layer is not None and s.layers:
             self._text(WIDTH - 10, bar + 8, f"Layer {s.layer} / {s.layers}", self.small, SOFT, anchor="ne")
-        return y + 66
+        return y + height + 4
 
     def _temperatures(self, s: Status, y: int) -> int:
         tiles = [(f"T{i}" if len(s.nozzles) > 1 else "Nozzle", t) for i, t in enumerate(s.nozzles, start=1)]
