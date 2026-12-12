@@ -30,8 +30,8 @@ file locally.
 - **Many printers.** Flashforge, Creality and the Snapmaker U1 out of the box, and
   **Add printer…** for anything else your slicers have profiles for.
 - **Ready at the printer.** A load sheet says which spool goes where, a settings report
-  lists what changed, and you can send the print and watch the printer's camera
-  without leaving the window.
+  lists what changed, and you can send the print, then watch the printer's camera and
+  screen, pause or cancel it, and be told when it's done, without leaving PlateShift.
 
 | Pick a printer | Choose toolheads and filaments | Converted |
 |---|---|---|
@@ -185,7 +185,9 @@ toolhead, it prints in that toolhead's filament.
 **Window:** run `PlateShift.exe` on Windows, `PlateShift.app` on macOS, or
 `./plateshift.sh` on Linux (`PlateShift.bat` on Windows when running from source).
 Pick the printer's brand and model, then choose files or drop them on the window.
-You can also drop a folder (its projects are converted, but not PlateShift's own
+The window has tabs: **Convert**, **Log** (it opens while converting), **Printer** (while
+the chosen printer is reachable), **Options** and **About**. The progress bar below them
+shows from any tab. You can also drop a folder (its projects are converted, but not PlateShift's own
 earlier copies) or a zip (its projects are unpacked into a folder beside it first).
 
 Projects in any unit convert: a 3MF made in inches or centimetres is rewritten in
@@ -257,7 +259,7 @@ profile (the slicer may show that filament as modified in the converted project)
 currency comes from your computer's regional settings and can be changed in the same
 window.
 
-**Options…** can put PlateShift in the *Open with* list for 3MF files (right-click a
+**Options** can put PlateShift in the *Open with* list for 3MF files (right-click a
 file in Explorer or your file manager; your default app for 3MF files doesn't change;
 on a Mac it's in Finder's Open With already), and can watch your Downloads folder
 while PlateShift is open: when a 3MF file finishes downloading, from MakerWorld for
@@ -274,9 +276,11 @@ plate, or a batch), each file has its own **Settings…** and **Send…** button
 project (`Model - C5P - load sheet.txt`) saying which colour and filament goes in each
 toolhead or slot, any spool changes and their heights, and, after a test slice, how
 many grams each one uses. Print it or keep it open at the printer. It can be switched
-off in **Options…**. **Report a problem…** there (and
-in About) makes a zip of the last run's project files, the log and version details,
-then opens a new GitHub issue for you to attach it to. Nothing is sent by itself.
+off in **Options**.
+
+**Report a problem…** in the results window (and the About tab) makes a zip of the last
+run's project files, the log and version details, then opens a new GitHub issue for you
+to attach it to. Nothing is sent by itself.
 
 ![The results window after converting, with Send to printer](screenshots/results.png)
 
@@ -286,7 +290,8 @@ test slice's G-code, or slices the project first. When there are several files o
 plates you pick one, or tick **Send every file** to upload them all one after another;
 those are never started, so you start each from the printer's screen when the bed is
 clear. A single file only uploads unless you tick **Start printing now**, so check the
-bed is clear and the right filament is loaded before you do.
+bed is clear and the right filament is loaded before you do. Once it's sent, PlateShift
+opens the Printer tab.
 
 - **Flashforge** (Creator 5, AD5X, Adventurer 5M): give the printer's IP address,
   serial number and check code (on its screen: the serial number under About, the
@@ -300,19 +305,34 @@ bed is clear and the right filament is loaded before you do.
 Addresses and check codes are remembered on this computer only, and are left out of
 problem reports.
 
-**Printer camera:** while the chosen printer is switched on, its camera shows in the
-main window beside the log (see the screenshots above). It needs the printer's
-address, which Send to printer remembers, or type it in **Options…**. It talks only to
-the printer on your network.
+**Printer tab:** while the chosen printer is switched on, the Printer tab shows its camera
+and, beside it, its own screen. It needs the printer's address, which Send to printer
+remembers, or type it in **Options**. Everything goes straight between PlateShift and the
+printer on your network.
 
-- **Flashforge** (Creator 5, AD5X, Adventurer 5M): shown by PlateShift itself, about
-  two pictures a second. The camera only serves a few viewers at a time, so it may stay
-  blank while Flash Studio or the phone app is showing it.
-- **Creality K1 family**: its camera sends video PlateShift can't play itself, so it
-  plays in a small Edge or Chrome window of PlateShift's own. On Windows that window
-  sits inside PlateShift's camera panel; on a Mac or Linux it opens beside PlateShift.
-  Without Edge or Chrome, **Watch in browser** opens it in your browser instead.
-- Other printers don't show a camera yet. **Options…** turns the camera off.
+![The Printer tab: the camera beside the printer's screen, part way through a print](screenshots/printer_tab.png)
+
+- **The camera.** A Flashforge's (Creator 5, AD5X, Adventurer 5M) is shown by PlateShift
+  itself, a few pictures a second; it only serves a few viewers at a time, so it may stay
+  blank while Flash Studio or the phone app is showing it. A Creality K1's sends video
+  PlateShift can't play itself, so it plays in a small Edge or Chrome window of
+  PlateShift's own, which sits inside the tab on Windows and beside PlateShift on a Mac or
+  Linux. Without Edge or Chrome, **Watch in browser** opens it in your browser. The camera
+  only runs while the tab is open.
+- **The printer's screen.** Each toolhead's, the bed's and the chamber's temperature and
+  target, the filament in each slot, the fans, light and door. During a print: its
+  picture, how far it's got, the time left and when it'll be done, the filament still to
+  use, the layer, speed and Z offset. Errors show with the printer's own code and message,
+  and whether they need someone at the printer. Flashforge printers need their serial
+  number and check code for this (from Send to printer, or from Flash Studio); a Creality
+  K1 only its address.
+- **Buttons.** The light on and off; **Pause…**, **Resume…** and **Cancel…**, each of which
+  asks first. After a print on a Flashforge finishes or is cancelled, **Clear and set to
+  Ready…** does what OK does on the printer's screen, once you've said the bed is clear.
+  Errors can only be cleared on the printer.
+- **Notifications.** A desktop notification when a print finishes, is cancelled or stops
+  with an error, from whichever tab you're on (PlateShift checks the printer every few
+  seconds while it's open). It can be switched off in **Options**, as can the camera.
 
 **Then open in** opens a single converted file in a slicer that has the printer's
 profiles: Flash Studio or OrcaSlicer for the Flashforge printers, Creality Print or

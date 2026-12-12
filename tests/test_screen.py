@@ -306,6 +306,15 @@ class PanelTests(unittest.TestCase):
         quiet.show(screen.Status.from_detail(PRINTING))
         self.assertEqual({n for n, b in quiet.buttons.items() if b.winfo_manager()}, set())
 
+    def test_text_fits_on_a_high_resolution_screen(self):
+        # the screen's layout is in pixels, so its text must be too: at twice the usual
+        # scaling (a Mac's Retina screen, Windows at 200%) it would otherwise overlap
+        self.root.tk.call("tk", "scaling", 2.67)
+        panel = screen.Panel(self.root)
+        self.assertLessEqual(panel.big.metrics("linespace"), 22)
+        self.assertLessEqual(panel.bold.metrics("linespace"), 17)
+        self.assertLessEqual(panel.small.metrics("linespace"), 15)
+
     def test_one_nozzle_panel(self):
         panel = screen.Panel(self.root)
         panel.show(screen.Status.from_detail(ONE_NOZZLE))

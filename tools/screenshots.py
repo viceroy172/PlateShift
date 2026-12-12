@@ -134,6 +134,23 @@ def _layered_project(work: Path, profiles: Path) -> Path:
     return src
 
 
+# what a Creator 5 Pro reports part way through a print (made up, in its own format)
+_PRINTING = {
+    "model": "Creator 5 Pro", "status": "printing", "printFileName": "Colour cubes - C5P.gcode",
+    "printProgress": 0.42, "estimatedTime": 2280, "printLayer": 61, "targetPrintLayer": 150,
+    "nozzleTemps": [220, 29, 228, 31], "nozzleTargetTemps": [220, 0, 230, 0], "platTemp": 60, "platTargetTemp": 60,
+    "chamberTemp": 31, "chamberTargetTemp": 0, "estimatedRightWeight": 21.4, "printSpeedAdjust": 100,
+    "zAxisCompensation": 0.0, "coolingFanSpeed": 100, "chamberFanSpeed": 30, "internalFanStatus": "open",
+    "externalFanStatus": "close", "lightStatus": "open", "doorStatus": "close", "errorCode": "",
+    "printFileThumbUrl": "http://192.168.1.50:8898/getThum",
+    "matlStationInfo": {"currentSlot": 1, "slotInfos": [
+        {"hasFilament": True, "materialColor": "#141414", "materialName": "PLA"},
+        {"hasFilament": True, "materialColor": "#F0F0F0", "materialName": "PLA"},
+        {"hasFilament": True, "materialColor": "#FF8000", "materialName": "PETG"},
+        {"hasFilament": True, "materialColor": "#00AA00", "materialName": "PLA"}]},
+}
+
+
 class _StillCamera:
     """stands in for the printer's camera stream: one saved frame from a Creator 5 Pro"""
     def __init__(self, host, on_frame, on_end=lambda reason: None, scale=2, **_):
@@ -179,10 +196,16 @@ def main() -> int:
     settings = work / "settings.json"
     settings.write_text(json.dumps({"printer": "Flashforge Creator 5 Pro", "test_slice": True, "currency": "$",
                                     "open_in_by_printer": {"c5p": "OrcaSlicer"},
-                                    "printer_hosts": {"c5p": {"host": "192.168.1.50"}}}))
-    # the camera beside the log, from a saved frame: no printer needed
+                                    "printer_hosts": {"c5p": {"host": "192.168.1.50", "serial": "SNDEMO",
+                                                              "check_code": "demo"}}}))
+    # the printer tab: the camera from a saved frame and a printer screen part way through a
+    # print, so no printer is needed
     gui.camera.online = lambda kind, host: True
     gui.camera.MjpegStream = _StillCamera
+    gui.sendprint.flashforge_detail = lambda conn: _PRINTING
+    picture = _plate_picture([(14, (20, 20, 20)), (96, (240, 240, 240)), (178, (255, 128, 0))])
+    gui.sendprint.flashforge_thumbnail = lambda url: picture
+    gui.notify.show = lambda title, text: None
     gui._settings_file = lambda: settings
     gui.save_settings = lambda s: None
     gui.open_in = lambda slicer, file: None   # don't actually launch the slicer
@@ -254,6 +277,10 @@ def main() -> int:
          and app.swap_frame.winfo_exists() and app.swap_frame.winfo_children())
     step(lambda: app.swap_frame.winfo_children()[0].invoke())
     step(lambda: shoot("pause_swap"))
+    # the printer tab: camera and printer screen
+    step(lambda: app.show_tab("printer"))
+    step(lambda: None, lambda: app.screen.thumb is not None and app.screen_status is not None)
+    step(lambda: shoot("printer_tab"))
     root.after(1500, drive)
     root.mainloop()
     sys.stdout.reconfigure(errors="replace")  # the log has ✓ in it

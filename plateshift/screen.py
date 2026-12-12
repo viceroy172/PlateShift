@@ -293,9 +293,11 @@ class Panel:
         self.light_on = None
         self.thumb = None   # the job's picture, from the printer
         family = tkfont.nametofont("TkDefaultFont").actual("family")
-        self.big = tkfont.Font(family=family, size=12, weight="bold")
-        self.bold = tkfont.Font(family=family, size=9, weight="bold")
-        self.small = tkfont.Font(family=family, size=8)
+        # sizes in pixels (negative), like the layout: point sizes grow on a high-resolution
+        # screen while the tiles don't, and the text would overlap
+        self.big = tkfont.Font(family=family, size=-16, weight="bold")
+        self.bold = tkfont.Font(family=family, size=-12, weight="bold")
+        self.small = tkfont.Font(family=family, size=-11)
 
     # --- drawing helpers ----------------------------------------------------
 
