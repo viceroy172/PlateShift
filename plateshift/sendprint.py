@@ -145,6 +145,21 @@ def flashforge_detail(conn: Connection) -> dict:
     return reply.get("detail", reply)
 
 
+def flashforge_control(conn: Connection, cmd: str, args: dict) -> dict:
+    """one of the printer's control commands"""
+    body = json.dumps({"serialNumber": conn.serial, "checkCode": conn.check_code,
+                       "payload": {"cmd": cmd, "args": args}}).encode()
+    code, data = _request(_host(conn.host), FLASHFORGE_PORT, "POST", "/control",
+                          {"Content-Type": "application/json"}, body, TIMEOUT)
+    return _flashforge_reply(code, data)
+
+
+def flashforge_clear(conn: Connection) -> None:
+    """what pressing OK on the printer's "print finished" or "cancelled" message does:
+    the printer takes the bed as clear and is ready for the next print"""
+    flashforge_control(conn, "stateCtrl_cmd", {"action": "setClearPlatform"})
+
+
 @dataclass
 class Slot:
     slot: int

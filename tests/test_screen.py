@@ -68,6 +68,11 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(screen.duration(None), "")
         self.assertEqual(screen.degrees(219.6), "220 °C")
 
+    def test_finished_or_cancelled_can_be_cleared(self):
+        for raw, clearable in (("cancel", True), ("completed", True), ("printing", False), ("ready", False),
+                               ("paused", False), ("error", False)):
+            self.assertEqual(screen.Status.from_detail(dict(IDLE, status=raw)).clearable, clearable, raw)
+
     def test_one_nozzle_printer(self):
         s = screen.Status.from_detail(ONE_NOZZLE)
         self.assertEqual([(n.current, n.target) for n in s.nozzles], [(31, 0)])
@@ -121,6 +126,23 @@ class PanelTests(unittest.TestCase):
         self.assertTrue(any("Cancelled" in t for t in texts))
         panel.offline("No reply from the printer")
         self.assertIn("No reply from the printer", self.texts(panel))
+
+    def test_clear_button_only_when_finished_or_cancelled(self):
+        cleared = []
+        panel = screen.Panel(self.root, on_clear=lambda: cleared.append(1))
+        panel.show(screen.Status.from_detail(PRINTING))
+        self.assertFalse(panel.clear_button.winfo_manager())
+        panel.show(screen.Status.from_detail(IDLE))            # cancelled, waiting for OK on its screen
+        self.assertTrue(panel.clear_button.winfo_manager())
+        self.assertIn("Ready", str(panel.clear_button.cget("text")))
+        panel.clear_button.invoke()
+        self.assertEqual(cleared, [1])
+        panel.offline("No reply")
+        self.assertFalse(panel.clear_button.winfo_manager())
+        # without anyone to do it, no button
+        quiet = screen.Panel(self.root)
+        quiet.show(screen.Status.from_detail(IDLE))
+        self.assertFalse(quiet.clear_button.winfo_manager())
 
     def test_one_nozzle_panel(self):
         panel = screen.Panel(self.root)

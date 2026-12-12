@@ -136,6 +136,24 @@ class SendTests(unittest.TestCase):
         self.assertEqual(json.loads(printer.ws_messages[0]), {
             "method": "set", "params": {"opGcodeFile": "printprt:/usr/data/printer_data/gcodes/Robot_-_C5P.gcode"}})
 
+    def test_flashforge_clear_sets_the_printer_ready(self):
+        sent = []
+        real = sendprint._request
+
+        def fake(host, port, method, path, headers, body, timeout):
+            sent.append((host, port, method, path, json.loads(body)))
+            return 200, b'{"code":0,"message":"Success"}'
+        sendprint._request = fake
+        self.addCleanup(setattr, sendprint, "_request", real)
+        sendprint.flashforge_clear(sendprint.Connection("flashforge", "192.168.1.9", "SN1", "c0de"))
+        self.assertEqual(sent, [("192.168.1.9", sendprint.FLASHFORGE_PORT, "POST", "/control", {
+            "serialNumber": "SN1", "checkCode": "c0de",
+            "payload": {"cmd": "stateCtrl_cmd", "args": {"action": "setClearPlatform"}}})])
+        # a refusal is said plainly
+        sendprint._request = lambda *a: (200, b'{"code":1,"message":"Not allowed"}')
+        with self.assertRaisesRegex(sendprint.SendError, "Not allowed"):
+            sendprint.flashforge_clear(sendprint.Connection("flashforge", "192.168.1.9", "SN1", "c0de"))
+
     def test_unreachable_printer(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))

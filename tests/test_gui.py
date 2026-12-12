@@ -787,6 +787,38 @@ class WindowTests(unittest.TestCase):
         app.screen_shown(screen.Status.from_detail(PRINTING), object())   # an old reply: ignored
         self.assertEqual(len(calls), 1)
 
+    def test_clearing_the_printer_asks_first(self):
+        app = self.app
+        g = self.gui
+        cleared, answers, asked = [], [], []
+        saved = (g.sendprint.flashforge_clear, g.messagebox.askyesno, app.screen_poll)
+        g.sendprint.flashforge_clear = lambda conn: cleared.append(conn.serial)
+        g.messagebox.askyesno = lambda *a, **kw: asked.append(a) or answers.pop(0)
+        app.screen_poll = lambda: cleared.append("poll")
+
+        def restore():
+            g.sendprint.flashforge_clear, g.messagebox.askyesno, app.screen_poll = saved
+        self.addCleanup(restore)
+        app.screen_conn = g.sendprint.Connection("flashforge", "192.168.1.50", "SN1", "c0de")
+        app.screen_model = "Four heads"
+        answers.append(False)        # not sure the bed is clear: nothing sent
+        app.screen_clear()
+        self.assertEqual(cleared, [])
+        self.assertIn("bed", " ".join(map(str, asked[0])).lower())
+        answers.append(True)
+        app.screen_clear()
+        self.wait(lambda: cleared == ["SN1", "poll"])   # then the screen is asked again at once
+        # a refusal shows on the screen
+        g.sendprint.flashforge_clear = lambda conn: (_ for _ in ()).throw(g.sendprint.SendError("Not allowed"))
+        shown = []
+        real_offline = app.screen.offline
+        app.screen.offline = lambda text, model="": shown.append(text)
+        self.addCleanup(setattr, app.screen, "offline", real_offline)
+        answers.append(True)
+        app.screen_clear()
+        self.wait(lambda: shown)
+        self.assertIn("Not allowed", shown[0])
+
     def test_camera_address_in_options(self):
         from plateshift import camera
         app = self.app

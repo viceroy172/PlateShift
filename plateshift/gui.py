@@ -335,7 +335,7 @@ class App:
         self.cam_want = None     # (target, kind, address) whose tab is shown
         self.cam_switch = False  # open the printer tab once it's there (after sending)
         # the printer's own screen: temperatures, filaments, the job
-        self.screen = screen.Panel(self.printer_page)
+        self.screen = screen.Panel(self.printer_page, on_clear=self.screen_clear)
         self.screen_conn = None
         self.screen_after = None
         self.build_about()
@@ -1644,6 +1644,30 @@ class App:
             except Exception as exc:  # no reply, wrong check code...: say so, keep asking
                 status = str(exc) or type(exc).__name__
             self.later(lambda: self.screen_shown(status, conn))
+        threading.Thread(target=work, daemon=True).start()
+
+    def screen_clear(self):
+        """OK on the printer's "finished" or "cancelled" message, from here: only once
+        someone says the bed is clear, as the printer would ask"""
+        conn = self.screen_conn
+        if conn is None:
+            return
+        if not messagebox.askyesno(
+                "Is the bed clear?",
+                "This does what OK does on the printer's screen: the printer takes the bed as clear and "
+                "is ready for the next print.\n\nCheck the camera first. A print sent and started on a bed "
+                "that isn't clear prints into the old one.\n\nIs the bed clear?",
+                icon="warning", parent=self.root):
+            return
+
+        def work():
+            try:
+                sendprint.flashforge_clear(conn)
+            except Exception as exc:  # refused or no reply: say so on the screen
+                text = f"Not cleared: {exc}"
+                self.later(lambda: self.screen_conn is conn and self.screen.offline(text, self.screen_model))
+                return
+            self.later(lambda: self.screen_conn is conn and self.screen_poll())
         threading.Thread(target=work, daemon=True).start()
 
     def screen_shown(self, status, conn):

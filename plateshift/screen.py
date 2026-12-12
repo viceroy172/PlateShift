@@ -17,6 +17,7 @@ STATES = {
     "completed": "Finished", "cancel": "Cancelled", "canceled": "Cancelled", "cancelled": "Cancelled",
     "error": "Error", "heating": "Heating", "preparing": "Preparing", "calibrate_doing": "Calibrating",
 }
+CLEARABLE = {"completed", "cancel", "canceled", "cancelled"}   # waiting for OK on the printer's screen
 BUSY = {"printing", "pausing", "paused", "heating", "preparing", "busy", "calibrate_doing"}
 
 # the printer screen's colours
@@ -68,6 +69,7 @@ class Status:
     model: str = ""
     state: str = ""
     busy: bool = False
+    clearable: bool = False
     job: str = ""
     percent: int | None = None
     remaining: int | None = None
@@ -87,7 +89,7 @@ class Status:
         raw = str(d.get("status") or "").strip().lower()
         s = cls(model=str(d.get("model") or ""),
                 state=STATES.get(raw, raw.replace("_", " ").capitalize()),
-                busy=raw in BUSY)
+                busy=raw in BUSY, clearable=raw in CLEARABLE)
         temps, targets = d.get("nozzleTemps"), d.get("nozzleTargetTemps")
         if isinstance(temps, list) and temps:
             targets = targets if isinstance(targets, list) else []
@@ -131,12 +133,18 @@ class Status:
 
 
 class Panel:
-    """the printer's screen, drawn read-only; .frame is what gets packed"""
+    """the printer's screen, drawn read-only; .frame is what gets packed. The one thing
+    it does is what OK does on the printer after a print finishes or is cancelled
+    (on_clear, which asks first)"""
 
-    def __init__(self, parent):
+    def __init__(self, parent, on_clear=None):
         self.frame = tk.Frame(parent, bg=BACK, highlightthickness=0)
         self.canvas = tk.Canvas(self.frame, width=WIDTH, height=60, bg=BACK, highlightthickness=0)
         self.canvas.pack()
+        self.on_clear = on_clear
+        self.clear_button = tk.Button(self.frame, text="Clear and set to Ready…", command=self._clear,
+                                      bg=TILE, fg=TEXT, activebackground=ACCENT, activeforeground=HEAD,
+                                      relief="flat", padx=10, pady=4, cursor="hand2")
         family = tkfont.nametofont("TkDefaultFont").actual("family")
         self.big = tkfont.Font(family=family, size=12, weight="bold")
         self.bold = tkfont.Font(family=family, size=9, weight="bold")
@@ -168,7 +176,19 @@ class Panel:
 
     # --- what's shown -------------------------------------------------------
 
+    def _clear(self):
+        if self.on_clear is not None:
+            self.on_clear()
+
+    def _clearing(self, shown: bool):
+        if shown and self.on_clear is not None:
+            if not self.clear_button.winfo_manager():
+                self.clear_button.pack(fill="x", padx=2, pady=(0, 4))
+        else:
+            self.clear_button.pack_forget()
+
     def offline(self, message: str, model: str = ""):
+        self._clearing(False)
         y = self._header(model, "Offline", WARN)
         self._text(WIDTH // 2, y + 14, self._fit(message, self.small, WIDTH - 16), self.small, SOFT, anchor="n")
         self.canvas.configure(height=y + 40)
@@ -192,6 +212,7 @@ class Panel:
             self._text(WIDTH // 2, y + 2, "  ·  ".join(notes), self.small, SOFT, anchor="n")
             y += 18
         self.canvas.configure(height=y + 2)
+        self._clearing(s.clearable)
 
     def _job(self, s: Status, y: int) -> int:
         self._tile(2, y, WIDTH - 4, 62)
