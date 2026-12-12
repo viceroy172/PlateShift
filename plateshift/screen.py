@@ -42,7 +42,7 @@ ERRORS = {
     "E0162": "Paused. Filament runout", "E0163": "Paused. Clog detected",
     "E0165": "Extruder not installed, can't print", "E0166": "Print file error",
     "E0167": "The platform is not installed", "E0168": "Platform not installed",
-    "E0169": "Printer model mismatch. Slice it again for this printer", "E0170": "Lost communication with main MCU",
+    "E0169": "Printer model mismatch", "E0170": "Lost communication with main MCU",
     "E0171": "Lost communication with extruder MCU", "E0172": "Lost communication with heater MCU",
     "E0173": "Lost communication with level MCU", "E0174": "Copying the log failed",
     "E0175": "Internal error: more than 4 colours in the file", "E0176": "The G-code moves out of range",
