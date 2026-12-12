@@ -743,7 +743,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(v["file"].get(), "Robot - plate 2 - K1.3mf")
         v["start"].set(True)
         v["send"]()
-        self.wait(lambda: calls or "✗" in str(v["status"].cget("text")))
+        self.wait(lambda: any(w in str(v["status"].cget("text")) for w in ("Printing", "✗")))
         self.assertIn("Printing", str(v["status"].cget("text")))
         self.assertEqual(calls, [("Robot - plate 2 - K1.gcode", True)])
         # all of them, one after another, none started
