@@ -18,7 +18,7 @@ class PrinterListTests(unittest.TestCase):
     def test_every_printer_is_described_sensibly(self):
         for t in TARGETS:
             with self.subTest(t.key):
-                self.assertIn(t.toolheads, (1, 4))
+                self.assertIn(t.toolheads, (1, 2, 4))   # 2: the Guider 3 Ultra's two nozzles
                 self.assertTrue(t.machine and t.default_process and t.vendor)
                 for machine, process in t.preset_names():
                     self.assertIn("0.4", machine)

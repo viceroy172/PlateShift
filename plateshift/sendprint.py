@@ -35,8 +35,14 @@ class Connection:
     check_code: str = ""   # flashforge only
 
 
-def kind_for(vendor: str) -> str | None:
+# printers whose network connection hasn't been tried yet, so sending isn't offered
+UNTRIED = frozenset({"a5", "g4", "g4pro", "g3u"})
+
+
+def kind_for(vendor: str, key: str = "") -> str | None:
     """which protocol a printer brand speaks, or None if sending isn't supported"""
+    if key in UNTRIED:
+        return None
     return {"Flashforge": "flashforge", "Creality": "creality"}.get(vendor)
 
 

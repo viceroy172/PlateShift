@@ -1156,7 +1156,7 @@ class App:
     def send_dialog(self, item: dict):
         """send a converted file's g-code to the printer, and start it if asked"""
         target, output = item["target"], Path(item["output"])
-        kind = sendprint.kind_for(target.vendor)
+        kind = sendprint.kind_for(target.vendor, target.key)
         old = getattr(self, "send_window", None)
         if old is not None and old.winfo_exists():
             old.destroy()
@@ -1839,7 +1839,7 @@ class App:
         buttons.pack(fill="x", pady=(14, 0))
         ttk.Button(buttons, text="Close", command=win.destroy).pack(side="right")
         ttk.Button(buttons, text="Report a problem…", command=self.report_problem).pack(side="left")
-        sendable = [r for r in results if "output" in r and sendprint.kind_for(r["target"].vendor)]
+        sendable = [r for r in results if "output" in r and sendprint.kind_for(r["target"].vendor, r["target"].key)]
         if len(sendable) == 1 and len(results) == 1:
             ttk.Button(buttons, text="Send to printer…",
                        command=lambda: self.send_dialog(sendable[0])).pack(side="right", padx=(6, 0))

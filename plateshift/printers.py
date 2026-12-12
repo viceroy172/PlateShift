@@ -69,6 +69,18 @@ TARGETS = [
     Target("ad5mpro", "Flashforge Adventurer 5M Pro (single colour)", "Flashforge",
            "Flashforge Adventurer 5M Pro 0.4 Nozzle", "0.20mm Standard @Flashforge AD5M Pro 0.4 Nozzle", 1,
            "AD5M Pro"),
+    Target("a5", "Flashforge Adventurer A5 (single colour)", "Flashforge",
+           "Flashforge Adventurer A5 0.4 nozzle", "0.20mm Standard @FF Adventurer A5 0.4 nozzle", 1, "A5"),
+    Target("g4", "Flashforge Guider 4", "Flashforge",
+           "Flashforge Guider4 0.4 nozzle", "0.20mm Standard @FF G4", 4, "G4",
+           note="One nozzle fed by the IFS: colours sharing a slot print in that slot's filament.",
+           slot="Slot"),
+    Target("g4pro", "Flashforge Guider 4 Pro", "Flashforge",
+           "Flashforge Guider4 Pro 0.4 nozzle", "0.20mm Standard @FF G4P", 4, "G4 Pro",
+           note="One nozzle fed by the IFS: colours sharing a slot print in that slot's filament.",
+           slot="Slot"),
+    Target("g3u", "Flashforge Guider 3 Ultra", "Flashforge",
+           "Flashforge Guider 3 Ultra 0.4 Nozzle", "0.20mm Standard @Flashforge G3U 0.4 Nozzle", 2, "G3U"),
 
     # creality K1 series, without and with the CFS colour unit
     _creality("k1", "Creality K1", "K1", [
