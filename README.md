@@ -407,9 +407,7 @@ Creality Cloud, Flashforge, Creality or Snapmaker.
 ## Code signing policy
 
 Windows releases are built from this repository by the `windows` GitHub workflow.
-Code signing for them is being applied for:
-
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)
+They aren't code-signed yet. When they are, this policy applies:
 
 - Committers and reviewers: [viceroy172](https://github.com/viceroy172)
 - Approvers: [viceroy172](https://github.com/viceroy172)
