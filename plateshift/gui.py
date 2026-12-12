@@ -1232,9 +1232,12 @@ class App:
 
     # --- sending to the printer -------------------------------------------
 
-    def send_dialog(self, item: dict):
-        """send a converted file's g-code to the printer, and start it if asked"""
-        target, output = item["target"], Path(item["output"])
+    def send_dialog(self, items, chosen: int = 0, send_all: bool = False):
+        """send converted files' g-code to the printer: one, started if asked, or all of them in turn.
+        items: one result or several from the same run (a file per plate, or a batch)"""
+        items = [items] if isinstance(items, dict) else list(items)
+        item = items[min(chosen, len(items) - 1)]
+        target = item["target"]
         kind = sendprint.kind_for(target.vendor, target.key)
         old = getattr(self, "send_window", None)
         if old is not None and old.winfo_exists():
@@ -1245,7 +1248,9 @@ class App:
         win.transient(self.root)
         box = ttk.Frame(win, padding=16)
         box.pack(fill="both", expand=True)
-        ttk.Label(box, text=f"{output.name} → {target.label}", font=ui_font(10, "bold")).grid(
+        heading = (f"{Path(item['output']).name} → {target.label}" if len(items) == 1
+                   else f"{len(items)} files → {target.label}")
+        ttk.Label(box, text=heading, font=ui_font(10, "bold")).grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
         saved = dict(self.settings.get("printer_hosts", {}).get(target.key, {}))
         from_flash_studio = False
@@ -1278,22 +1283,70 @@ class App:
                       text=("Filled in from Flash Studio, which has connected to this printer." if from_flash_studio
                             else "Both are on the printer's screen: the serial number under About, the check code "
                                  "where LAN mode is switched on.")).grid(row=row, column=1, sticky="w", padx=(8, 0))
-        gcode = list(item.get("gcode") or [])
-        plate = tk.StringVar(value="1")
-        if len(gcode) > 1:
+        names = [Path(i["output"]).name for i in items]
+        which = tk.StringVar(value=names[items.index(item)])
+        files_box = None
+        if len(items) > 1:
             row += 1
-            ttk.Label(box, text="Plate").grid(row=row, column=0, sticky="w", pady=(6, 0))
-            plates = ttk.Combobox(box, textvariable=plate, values=[str(i) for i in range(1, len(gcode) + 1)],
-                                  state="readonly", width=5)
-            plates.grid(row=row, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
-        start = tk.BooleanVar(value=False)
+            ttk.Label(box, text="File").grid(row=row, column=0, sticky="w", pady=(6, 0))
+            files_box = ttk.Combobox(box, textvariable=which, values=names, state="readonly",
+                                     width=min(max(len(n) for n in names) + 2, 52))
+            files_box.grid(row=row, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
+        plate = tk.StringVar(value="1")
         row += 1
-        ttk.Checkbutton(box, variable=start, text="Start printing now").grid(
-            row=row, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        plate_label = ttk.Label(box, text="Plate")
+        plates = ttk.Combobox(box, textvariable=plate, state="readonly", width=5)
+        plate_row = row
+
+        def current() -> dict:
+            return items[names.index(which.get())] if which.get() in names else item
+
+        def show_plates(*_):
+            count = len(current().get("gcode") or [])
+            plates.configure(values=[str(i) for i in range(1, count + 1)])
+            if count > 1:
+                plate_label.grid(row=plate_row, column=0, sticky="w", pady=(6, 0))
+                plates.grid(row=plate_row, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
+                if int(plate.get() or 1) > count:
+                    plate.set("1")
+            else:
+                plate_label.grid_remove()
+                plates.grid_remove()
+                plate.set("1")
+        which.trace_add("write", show_plates)
+        show_plates()
+        start = tk.BooleanVar(value=False)
+        every = tk.BooleanVar(value=False)
+        several = len(items) > 1 or len(item.get("gcode") or []) > 1
+        row += 1
+        start_box = ttk.Checkbutton(box, variable=start, text="Start printing now")
+        start_box.grid(row=row, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        if several:
+            row += 1
+            what = "file" if len(items) > 1 else "plate"
+            count = (sum(max(len(i.get("gcode") or []), 1) for i in items) if len(items) > 1
+                     else len(item.get("gcode") or []))
+
+            def send_every(*_):
+                if every.get():
+                    start.set(False)
+                state = "disabled" if every.get() else "normal"
+                start_box.configure(state=state)
+                plates.configure(state="disabled" if every.get() else "readonly")
+                if files_box is not None:
+                    files_box.configure(state="disabled" if every.get() else "readonly")
+            ttk.Checkbutton(box, variable=every, command=send_every,
+                            text=f"Send every {what} instead, one after another ({count} in all)").grid(
+                row=row, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            if send_all:
+                every.set(True)
+                send_every()
         row += 1
         ttk.Label(box, foreground=MUTED, wraplength=380, justify="left",
                   text="Check the bed is clear and the right filament is loaded first. Otherwise the file is "
-                       "only sent, and you start it from the printer's screen.").grid(
+                       "only sent, and you start it from the printer's screen."
+                       + (" Sending every one never starts any: they wait on the printer, and you start each "
+                          "from its screen when the bed is clear." if several else "")).grid(
             row=row, column=0, columnspan=2, sticky="w")
         row += 1
         status = tk.Label(box, text="", wraplength=380, justify="left", font=ui_font(9),
@@ -1334,49 +1387,71 @@ class App:
             save_settings(self.settings)
             self.camera_tick()
             conn = sendprint.Connection(kind, address, entry.get("serial", ""), entry.get("check_code", ""))
-            starting = start.get()
+            starting = start.get() and not every.get()
             send.configure(state="disabled")
-            number = int(plate.get() or 1)
+            if every.get():
+                jobs = [(i, None) for i in items]        # every plate of every file
+            else:
+                jobs = [(current(), int(plate.get() or 1))]
+
+            def gcode_for(it: dict) -> list:
+                files = list(it.get("gcode") or [])
+                if files:
+                    return files
+                slicer = self.slicer_for_testing(target)
+                if slicer is None:
+                    raise sendprint.SendError("Sending needs a slicer that can slice from the command line "
+                                              "(Flash Studio or OrcaSlicer).")
+                say(f"Slicing {Path(it['output']).name} in {slicer.label}…")
+                result = test_slice(slicer, Path(it["output"]), keep=Path(tempfile.mkdtemp(prefix="plateshift-gcode-")))
+                if not result.ok:
+                    raise sendprint.SendError(f"{Path(it['output']).name} didn't slice: {result.error}")
+                it["gcode"] = list(result.gcode)
+                return it["gcode"]
 
             def work():
+                sent_names, notes = [], []
                 try:
-                    files = gcode
-                    if not files:
-                        slicer = self.slicer_for_testing(target)
-                        if slicer is None:
-                            raise sendprint.SendError("Sending needs a slicer that can slice from the command line "
-                                                      "(Flash Studio or OrcaSlicer).")
-                        say(f"Slicing in {slicer.label}…")
-                        result = test_slice(slicer, output, keep=Path(tempfile.mkdtemp(prefix="plateshift-gcode-")))
-                        if not result.ok:
-                            raise sendprint.SendError(f"It didn't slice: {result.error}")
-                        files = result.gcode
-                        item["gcode"] = files
-                    chosen = files[min(number, len(files)) - 1]
-                    name = output.stem + (f" - plate {number}" if len(files) > 1 else "") + ".gcode"
-                    upload = Path(tempfile.mkdtemp(prefix="plateshift-send-")) / name
-                    shutil.copyfile(chosen, upload)
-                    colours, materials = sendprint.gcode_filaments(upload)
-                    say("Starting the print…" if starting else "Sending…")
-                    sent = sendprint.send(conn, upload, starting, colours, materials)
-                    watching = " Watch the start with Camera." if camera.kind_for(target) else ""
-                    text = (f"✓ Printing {sent.file} on {target.label}.{watching}" if sent.started else
-                            f"✓ Sent {sent.file} to {target.label}. Start it from the printer's screen.")
-                    if sent.notes:
-                        text += "\n⚠ " + "\n⚠ ".join(sent.notes)
-                    say(text, OK_COLOUR if not sent.notes else WARN_COLOUR)
+                    uploads = []
+                    for it, number in jobs:
+                        files = gcode_for(it)
+                        numbers = [min(number, len(files))] if number else range(1, len(files) + 1)
+                        uploads += [(it, n, files) for n in numbers]
+                    for index, (it, number, files) in enumerate(uploads, start=1):
+                        out = Path(it["output"])
+                        name = out.stem + (f" - plate {number}" if len(files) > 1 else "") + ".gcode"
+                        upload = Path(tempfile.mkdtemp(prefix="plateshift-send-")) / name
+                        shutil.copyfile(files[number - 1], upload)
+                        colours, materials = sendprint.gcode_filaments(upload)
+                        say("Starting the print…" if starting else
+                            f"Sending {index} of {len(uploads)}: {name}…" if len(uploads) > 1 else "Sending…")
+                        sent = sendprint.send(conn, upload, starting, colours, materials)
+                        sent_names.append(sent.file)
+                        notes += [n for n in sent.notes if n not in notes]
+                    if len(sent_names) > 1:
+                        text = (f"✓ Sent all {len(sent_names)} files to {target.label}, none started. "
+                                f"Start each from the printer's screen.")
+                    elif sent.started:
+                        watching = " Watch the start with Camera." if camera.kind_for(target) else ""
+                        text = f"✓ Printing {sent.file} on {target.label}.{watching}"
+                    else:
+                        text = f"✓ Sent {sent.file} to {target.label}. Start it from the printer's screen."
+                    if notes:
+                        text += "\n⚠ " + "\n⚠ ".join(notes)
+                    say(text, OK_COLOUR if not notes else WARN_COLOUR)
                     self.write(text.replace("\n", "\n  "))
-                except sendprint.SendError as exc:
-                    say(f"✗ {exc}", FAIL_COLOUR)
-                except Exception as exc:  # anything else: say so, never leave the window stuck
-                    say(f"✗ {_explain(exc)}", FAIL_COLOUR)
+                except Exception as exc:  # anything: say so, never leave the window stuck
+                    problem = str(exc) if isinstance(exc, sendprint.SendError) else _explain(exc)
+                    done = f" ({len(sent_names)} sent before it stopped)" if sent_names else ""
+                    say(f"✗ {problem}{done}", FAIL_COLOUR)
                 finally:
                     self.later(lambda: send.winfo_exists() and send.configure(state="normal"))
             threading.Thread(target=work, daemon=True).start()
         send.configure(command=go)
         win.bind("<Escape>", lambda e: win.destroy())
         self.send_vars = {"host": host, "serial": serial, "check": check, "start": start, "plate": plate,
-                          "send": go, "status": status, "watch": watch}  # for tests
+                          "send": go, "status": status, "watch": watch, "file": which,
+                          "every": every}  # for tests
 
     # --- the printer's camera -----------------------------------------------
 
@@ -2074,6 +2149,7 @@ class App:
         tk.Label(box, text=headline.split(", opening")[0], fg=OK_COLOUR if ok else FAIL_COLOUR,
                  font=ui_font(11, "bold"), wraplength=460, justify="left",
                  **({"bg": self.bg} if self.bg else {})).pack(anchor="w", pady=(0, 8))
+        sendable = [r for r in results if "output" in r and sendprint.kind_for(r["target"].vendor, r["target"].key)]
         shown = results[:8]
         for item in shown:
             row = ttk.Frame(box)
@@ -2087,6 +2163,16 @@ class App:
             ttk.Label(text, text=item["name"], font=ui_font(10, "bold")).pack(anchor="w")
             for line, colour in self.result_lines(item):
                 ttk.Label(text, text=line, foreground=colour, wraplength=430, justify="left").pack(anchor="w")
+            if len(results) > 1:   # each file's own buttons; one file uses the ones at the bottom
+                own = ttk.Frame(row)
+                own.pack(side="right", anchor="n", padx=(12, 0))
+                if item in sendable:
+                    ttk.Button(own, text="Send…", width=9,
+                               command=lambda i=item: self.send_dialog(sendable, sendable.index(i))).pack(
+                        side="right", padx=(4, 0))
+                if item.get("changes"):
+                    ttk.Button(own, text="Settings…", width=9,
+                               command=lambda i=item: self.show_changes(i)).pack(side="right")
         if len(results) > len(shown):
             ttk.Label(box, text=f"…and {len(results) - len(shown)} more; see the log.",
                       foreground=MUTED).pack(anchor="w", pady=(6, 0))
@@ -2094,14 +2180,14 @@ class App:
         buttons.pack(fill="x", pady=(14, 0))
         ttk.Button(buttons, text="Close", command=win.destroy).pack(side="right")
         ttk.Button(buttons, text="Report a problem…", command=self.report_problem).pack(side="left")
-        sendable = [r for r in results if "output" in r and sendprint.kind_for(r["target"].vendor, r["target"].key)]
-        if len(sendable) == 1 and len(results) == 1:
-            ttk.Button(buttons, text="Send to printer…",
-                       command=lambda: self.send_dialog(sendable[0])).pack(side="right", padx=(6, 0))
+        if sendable:
+            ttk.Button(buttons, text="Send to printer…" if len(sendable) == 1 else "Send all to printer…",
+                       command=lambda: self.send_dialog(sendable, send_all=len(sendable) > 1)).pack(
+                side="right", padx=(6, 0))
         if self.last_output is not None and any("error" not in r for r in results):
             ttk.Button(buttons, text="Show in folder", command=self.show_in_folder).pack(side="right", padx=6)
         changed = [r for r in results if r.get("changes")]
-        if len(changed) == 1:
+        if len(changed) == 1 and len(results) == 1:
             ttk.Button(buttons, text="Settings…",
                        command=lambda: self.show_changes(changed[0])).pack(side="right", padx=(6, 0))
         win.bind("<Escape>", lambda e: win.destroy())

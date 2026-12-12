@@ -721,6 +721,71 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(opened, [("k1", "192.168.1.50")])
         self.assertIn("browser", str(app.send_vars["status"].cget("text")))
 
+    def test_send_one_of_several_files_or_all_of_them(self):
+        app = self.app
+        from plateshift import sendprint
+        target = Target("k1", "Creality Test", "Creality", MACHINE, "0.20mm Standard @T", 1, "K1")
+        items = []
+        for n in (1, 2, 3):
+            g = self.tmp / f"p{n}.gcode"
+            g.write_text("G28\n; filament_colour = #FF0000\n; filament_type = PLA\n")
+            items.append({"output": self.tmp / f"Robot - plate {n} - K1.3mf", "target": target, "gcode": [g],
+                          "name": f"Robot - plate {n} - K1.3mf", "changes": []})
+        app.settings["printer_hosts"] = {"k1": {"host": "192.168.1.50"}}
+        calls = []
+        real = self.gui.sendprint.send
+        self.gui.sendprint.send = lambda conn, path, start, colours, materials: (
+            calls.append((path.name, start)) or sendprint.Sent(conn.host, path.name, start))
+        self.addCleanup(setattr, self.gui.sendprint, "send", real)
+        # one of them, chosen from the results row: started if asked
+        app.send_dialog(items, 1)
+        v = app.send_vars
+        self.assertEqual(v["file"].get(), "Robot - plate 2 - K1.3mf")
+        v["start"].set(True)
+        v["send"]()
+        self.wait(lambda: calls or "✗" in str(v["status"].cget("text")))
+        self.assertIn("Printing", str(v["status"].cget("text")))
+        self.assertEqual(calls, [("Robot - plate 2 - K1.gcode", True)])
+        # all of them, one after another, none started
+        calls.clear()
+        app.send_dialog(items, send_all=True)
+        v = app.send_vars
+        self.assertTrue(v["every"].get())
+        self.assertFalse(v["start"].get())
+        v["send"]()
+        self.wait(lambda: len(calls) == 3 and "all 3" in str(v["status"].cget("text")))
+        self.assertEqual(calls, [(f"Robot - plate {n} - K1.gcode", False) for n in (1, 2, 3)])
+        # one file with several plates: every plate
+        calls.clear()
+        g2 = self.tmp / "q2.gcode"
+        g2.write_text("G28\n")
+        app.send_dialog({"output": self.tmp / "Robot - K1.3mf", "target": target,
+                         "gcode": [items[0]["gcode"][0], g2]})
+        v = app.send_vars
+        v["every"].set(True)
+        v["send"]()
+        self.wait(lambda: len(calls) == 2 and "all 2" in str(v["status"].cget("text")))
+        self.assertEqual([c[0] for c in calls], ["Robot - K1 - plate 1.gcode", "Robot - K1 - plate 2.gcode"])
+
+    def test_results_window_has_buttons_for_each_file(self):
+        app = self.app
+        target = Target("k1", "Creality Test", "Creality", MACHINE, "0.20mm Standard @T", 1, "K1")
+        app.results = [{"name": f"Robot - plate {n} - K1.3mf", "output": self.tmp / f"Robot - plate {n} - K1.3mf",
+                        "target": target, "warnings": [], "changes": [("x", "kept", "1", "1")]} for n in (1, 2)]
+        app.last_output = self.tmp / "Robot - plate 2 - K1.3mf"
+        app.show_results("✓ Done: all 2 files converted", True)
+        buttons = []
+
+        def walk(w):
+            for c in w.winfo_children():
+                if c.winfo_class() in ("Button", "TButton"):
+                    buttons.append(str(c.cget("text")))
+                walk(c)
+        walk(app.results_window)
+        self.assertEqual(buttons.count("Send…"), 2)
+        self.assertEqual(buttons.count("Settings…"), 2)
+        self.assertIn("Send all to printer…", buttons)
+
     def test_send_window_fills_in_from_flash_studio(self):
         app = self.app
         target = Target("ffc5p", "Flashforge Creator 5 Pro", "Flashforge", MACHINE, "0.20mm Standard @T", 4, "C5P")
