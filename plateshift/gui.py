@@ -8,6 +8,7 @@ import json
 import math
 import os
 import queue
+import re
 import sys
 import shutil
 import tempfile
@@ -1574,12 +1575,50 @@ class App:
         def work():
             try:
                 status = screen.Status.from_detail(sendprint.flashforge_detail(conn))
-                show = lambda: self.screen.show(status)  # noqa: E731
             except Exception as exc:  # no reply, wrong check code...: say so, keep asking
-                text = str(exc) or type(exc).__name__
-                show = lambda: self.screen.offline(text, self.screen_model)  # noqa: E731
-            self.later(lambda: self.screen_conn is conn and show())
+                status = str(exc) or type(exc).__name__
+            self.later(lambda: self.screen_shown(status, conn))
         threading.Thread(target=work, daemon=True).start()
+
+    def screen_shown(self, status, conn):
+        """a reply for the printer still shown: draw it, and make room for it"""
+        if self.screen_conn is not conn:
+            return
+        if isinstance(status, str):
+            self.screen.offline(status, self.screen_model)
+        else:
+            self.screen.show(status)
+        self.fit_window()
+
+    @staticmethod
+    def grown(height: int, top: int, room: int, need: int, screen_height: int) -> tuple[int, int]:
+        """the window's height and top once it's tall enough for a panel needing `need`
+        beside a log with `room`: never shrunk, never past the screen (80 for the taskbar
+        and title bar), moved up rather than running off the bottom"""
+        usable = screen_height - 80
+        extra = need - room
+        if extra <= 0:
+            return height, top
+        height = min(height + extra, usable)
+        if top + height > usable:
+            top = max(0, usable - height)
+        return height, top
+
+    def fit_window(self):
+        """grow the window so the camera and the printer's screen aren't cut off"""
+        root = self.root
+        if root.state() != "normal" or not self.cam_panel.winfo_manager():
+            return   # maximised or full screen: the user's choice
+        root.update_idletasks()
+        match = re.match(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", root.geometry())
+        if not match:
+            return
+        width, height, x, top = (int(match.group(i)) for i in range(1, 5))
+        room = self.log_frame.winfo_height() - 16   # the frame's padding
+        new_height, new_top = self.grown(height, top, room, self.cam_panel.winfo_reqheight(),
+                                         root.winfo_screenheight())
+        if (new_height, new_top) != (height, top):
+            root.geometry(f"{width}x{new_height}{x:+d}{new_top:+d}")
 
     def camera_app(self, target, host):
         """a K1's camera: the browser's app window, docked in the panel on Windows,

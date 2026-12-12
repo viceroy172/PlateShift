@@ -684,6 +684,30 @@ class WindowTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertEqual(len(asked), count)
 
+    def test_window_grows_to_fit_the_camera_and_screen(self):
+        grow = self.gui.App.grown
+        # (window height, top, room beside the log, what the panel needs, screen height) -> (height, top)
+        self.assertEqual(grow(800, 40, 430, 300, 1400), (800, 40))      # fits: left alone
+        self.assertEqual(grow(800, 40, 430, 600, 1400), (970, 40))      # 170 more
+        # not past the bottom of the screen: moved up first
+        self.assertEqual(grow(800, 300, 430, 600, 1200), (970, 150))
+        # never taller than the screen leaves room for (its taskbar and the title bar)
+        self.assertEqual(grow(800, 40, 430, 1400, 1080), (1000, 0))
+        # a window already taller than needed isn't shrunk
+        self.assertEqual(grow(1000, 40, 700, 600, 1400), (1000, 40))
+
+    def test_window_grows_when_the_printer_screen_appears(self):
+        app = self.app
+        calls = []
+        app.fit_window = lambda: calls.append(1)
+        from test_screen import PRINTING
+        from plateshift import screen
+        app.screen_conn = object()
+        app.screen_shown(screen.Status.from_detail(PRINTING), app.screen_conn)
+        self.assertEqual(len(calls), 1)
+        app.screen_shown(screen.Status.from_detail(PRINTING), object())   # an old reply: ignored
+        self.assertEqual(len(calls), 1)
+
     def test_camera_address_in_options(self):
         from plateshift import camera
         app = self.app
