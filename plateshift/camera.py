@@ -64,8 +64,8 @@ def online(kind: str, host: str, timeout: float = 1.0) -> bool:
 
 class MjpegStream:
     """reads a Flashforge camera's MJPEG stream in a thread and hands each frame, as a
-    small PPM image, to on_frame (from that thread). Stops on stop(), or when the
-    stream ends or fails, then calls on_end(reason)."""
+    small PPM image, to on_frame (from that thread), at most max_fps a second (0: every
+    frame). Stops on stop(), or when the stream ends or fails, then calls on_end(reason)."""
 
     def __init__(self, host: str, on_frame, on_end=lambda reason: None, scale: int = 2,
                  max_fps: float = 3.0, connect=None):
@@ -110,7 +110,7 @@ class MjpegStream:
                         buf = b""   # no frame in 4 MB: not a camera stream
                     continue
                 frame, buf = buf[start:end + 2], buf[end + 2:]
-                if time.monotonic() - shown < 1 / self.max_fps:
+                if self.max_fps and time.monotonic() - shown < 1 / self.max_fps:
                     continue
                 shown = time.monotonic()
                 try:
