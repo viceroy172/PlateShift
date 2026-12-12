@@ -1369,7 +1369,7 @@ class App:
             return
         target, kind, host = want
         self.cam_current = (target.key, host, kind)
-        self.cam_caption.configure(text=f"{target.label} camera")
+        self.cam_caption.configure(text=f"{camera.name(target)} camera")
         self.cam_image.configure(width=camera.PREVIEW[0], height=camera.PREVIEW[1])
         self.cam_image.blank()
         if kind == camera.MJPEG:

@@ -24,6 +24,10 @@ class CameraTests(unittest.TestCase):
         self.assertIsNone(camera.kind_for(BY_KEY["g4"]))
         self.assertIsNone(camera.kind_for(BY_KEY["u1"]))
 
+    def test_names_leave_out_notes(self):
+        self.assertEqual(camera.name(BY_KEY["k1max"]), "Creality K1 Max")
+        self.assertEqual(camera.name(BY_KEY["c5p"]), "Flashforge Creator 5 Pro")
+
     def test_addresses(self):
         self.assertEqual(camera.clean_host(" http://192.168.1.50:8898/x "), "192.168.1.50")
         self.assertEqual(camera.clean_host("printer.lan"), "printer.lan")

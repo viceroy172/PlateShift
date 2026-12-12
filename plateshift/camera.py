@@ -237,6 +237,11 @@ CONFIG.kind === 'webrtc' ? webrtc() : mjpeg();
 """
 
 
+def name(target) -> str:
+    """the printer's name without notes such as (single colour)"""
+    return re.sub(r"\s*\([^)]*\)\s*$", "", target.label)
+
+
 def page(kind: str, host: str, title: str, me: str = "") -> str:
     if kind not in (MJPEG, WEBRTC):
         raise CameraError(f"unknown camera kind {kind!r}")
@@ -251,7 +256,7 @@ def open_viewer(target, host: str, folder: Path | None = None, opener=webbrowser
     if kind is None:
         raise CameraError(f"PlateShift doesn't know how to show the {target.label}'s camera yet.")
     host = clean_host(host)
-    html = page(kind, host, target.label, local_address(host) if kind == WEBRTC else "")
+    html = page(kind, host, name(target), local_address(host) if kind == WEBRTC else "")
     folder = Path(folder or tempfile.gettempdir())
     path = folder / f"plateshift-camera-{target.key}.html"
     path.write_text(html, encoding="utf-8")
