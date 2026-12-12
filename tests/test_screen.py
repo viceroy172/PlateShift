@@ -11,6 +11,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from plateshift import screen  # noqa: E402
 
+try:
+    tk.Tk().destroy()
+    HAVE_TK = True
+except Exception:  # no tk, or no display (e.g. headless linux ci)
+    HAVE_TK = False
+
 # a Creator 5 Pro's /detail reply, idle after a cancelled print (identity fields made up)
 IDLE = {
     "chamberTargetTemp": 0, "chamberTemp": 28, "doorStatus": "close", "estimatedTime": 1065,
@@ -90,6 +96,7 @@ class K1Tests(unittest.TestCase):
         self.assertEqual((err.error, err.error_text), ("Error 2003", "Nozzle heating failed"))
         self.assertTrue(err.needs_someone)
 
+    @unittest.skipUnless(HAVE_TK, "needs Tk and a display")
     def test_drawn_like_the_flashforge_screen(self):
         root = tk.Tk()
         self.addCleanup(root.destroy)
@@ -193,6 +200,7 @@ class StatusTests(unittest.TestCase):
         self.assertFalse(s.slots[0].loaded)
 
 
+@unittest.skipUnless(HAVE_TK, "needs Tk and a display")
 class PanelTests(unittest.TestCase):
     def setUp(self):
         self.root = tk.Tk()
