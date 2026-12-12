@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import REPO_URL, __version__, changes, loadsheet
+from . import REPO_URL, __version__, changes, inputs, loadsheet
 from .convert import (ConversionError, analyse, convert, default_output, parse_plates, plate_names,
                       plate_output, process_choices, swap_layout, unique_output)
 from .price import cost_lines, parse_price, regional_currency
@@ -63,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     conv = sub.add_parser("convert", help="convert one or more .3mf projects")
-    conv.add_argument("files", nargs="+", type=Path)
+    conv.add_argument("files", nargs="+", type=Path, help=".3mf projects, folders of them or zips of them")
     conv.add_argument("-p", "--printer", default="c5p", choices=sorted(BY_KEY),
                       help="target printer (default: c5p)")
     conv.add_argument("-o", "--output", type=Path,
@@ -187,6 +187,12 @@ def _jobs(source: Path, args, target) -> list[tuple[list[int] | None, Path]]:
 
 
 def _convert(args, target, lib) -> int:
+    args.files, notes = inputs.expand(args.files, [t.suffix for t in TARGETS])
+    for note in notes:
+        print(note)
+    if not args.files:
+        _err("Nothing to convert: give .3mf projects, folders of them or zips of them.")
+        return 2
     if args.output and args.output.suffix.lower() == ".3mf" and len(args.files) > 1:
         _err("-o names one file, but several were given; use a folder instead.")
         return 2

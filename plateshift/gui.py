@@ -17,7 +17,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import REPO_URL, __version__, bugreport, catalogue, changes, dnd, integration, loadsheet, sendprint, typeahead
+from . import REPO_URL, __version__, bugreport, catalogue, changes, dnd, inputs, integration, loadsheet, sendprint, typeahead
 from .icon_data import ICONS
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
 from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, mix_slicer,
@@ -268,7 +268,7 @@ class App:
             var.trace_add("write", lambda *_: self.remember())
 
         self.hint = ttk.Label(root, padding=(12, 2), foreground=MUTED,
-                              text="Choose files, or drop .3mf files on this window. Converted copies are "
+                              text="Choose files, or drop .3mf files, folders or zips on this window. Converted copies are "
                                    "saved next to the originals; open them with File → Open Project.")
         self.hint.pack(fill="x")
         # wrap rather than cut off when the window is narrow
@@ -430,16 +430,20 @@ class App:
 
     def choose(self):
         names = filedialog.askopenfilenames(title="Choose 3MF projects",
-                                            filetypes=[("3MF projects", "*.3mf")])
+                                            filetypes=[("3MF projects or zips of them", "*.3mf *.zip"),
+                                                       ("3MF projects", "*.3mf"), ("Zip files", "*.zip")])
         if names:
             self.handle_files([Path(n) for n in names])
 
     def handle_files(self, files):
         if self.busy:
             return
-        files = [Path(f) for f in files if str(f).lower().endswith(".3mf")]
+        files, notes = inputs.expand(files, [t.suffix for t in self.targets])
+        for note in notes:
+            self.write(f"  {note}")
         if not files:
-            self.status.configure(text="Only .3mf project files can be converted.", fg=FAIL_COLOUR)
+            self.status.configure(text="Only .3mf projects, folders of them or zips of them can be converted.",
+                                  fg=FAIL_COLOUR)
             return
         self.close_plan()
         if len(files) == 1:
