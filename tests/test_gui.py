@@ -565,14 +565,15 @@ class WindowTests(unittest.TestCase):
         app.options_vars["sheet"].set(False)
         self.assertFalse(app.settings["load_sheet"])
 
-    def test_camera_shows_beside_the_log_while_the_printer_is_online(self):
+    def test_camera_in_the_printer_tab_while_the_printer_is_online(self):
         from plateshift import camera, jpeg
         app = self.app
         streams = []
 
         class FakeStream:
-            def __init__(self, host, on_frame, on_end):
+            def __init__(self, host, on_frame, on_end, **kw):
                 self.host, self.on_frame, self.on_end, self.running = host, on_frame, on_end, False
+                self.scale = kw.get("scale")
                 streams.append(self)
 
             def start(self):
@@ -591,29 +592,83 @@ class WindowTests(unittest.TestCase):
         self.addCleanup(lambda: setattr(self.gui.camera, "kind_for", saved[0])
                         or setattr(self.gui.camera, "online", saved[1])
                         or setattr(self.gui.camera, "MjpegStream", saved[2]))
+        self.assertFalse(app.printer_tab_shown())     # no printer address yet
         app.settings["printer_hosts"] = {FOUR.key: {"host": "192.168.1.50"}}
         app.printer.set(FOUR.label)
-        self.wait(lambda: bool(app.cam_panel.winfo_manager()) and app.cam_image.width() == 2)
+        self.wait(app.printer_tab_shown)
+        self.assertEqual(streams, [])                 # nothing streams while the tab isn't open
+        app.show_tab("printer")
+        self.wait(lambda: streams and app.cam_image.width() == 2)
         self.assertEqual(streams[-1].host, "192.168.1.50")
+        self.assertEqual(streams[-1].scale, 1)        # full size in its own tab
         self.assertEqual(app.cam_image.get(0, 0), (200, 0, 0))
         self.assertIn(FOUR.label, str(app.cam_caption.cget("text")))
-        # another printer, no camera: hidden and the stream stopped
+        # back to converting: the stream stops, the tab stays
+        app.show_tab("convert")
+        self.wait(lambda: not streams[-1].running)
+        self.assertTrue(app.printer_tab_shown())
+        app.show_tab("printer")
+        self.wait(lambda: streams[-1].running and len(streams) == 2)
+        # another printer, no camera: the tab goes, back on Convert, the stream stopped
         app.printer.set(ONE.label)
-        self.wait(lambda: not bool(app.cam_panel.winfo_manager()))
+        self.wait(lambda: not app.printer_tab_shown())
         self.assertFalse(streams[-1].running)
-        # back, but the printer is off: nothing shown
+        self.assertEqual(app.tabs.index(app.tabs.select()), 0)
+        # back, but the printer is off: no tab
         state["up"] = False
         app.printer.set(FOUR.label)
         for _ in range(20):
             self.root.update()
             time.sleep(0.02)
-        self.assertFalse(bool(app.cam_panel.winfo_manager()))
+        self.assertFalse(app.printer_tab_shown())
         # switched off in Options
         state["up"] = True
         app.options()
         app.options_vars["camera"].set(False)
         self.root.update()
-        self.assertFalse(bool(app.cam_panel.winfo_manager()))
+        self.assertFalse(app.printer_tab_shown())
+
+    def test_sending_opens_the_printer_tab(self):
+        from plateshift import camera
+        app = self.app
+        saved = (self.gui.camera.kind_for, self.gui.camera.online, self.gui.camera.MjpegStream)
+        self.gui.camera.kind_for = lambda t: camera.MJPEG if t.key == FOUR.key else None
+        self.gui.camera.online = lambda kind, host: True
+
+        class Quiet:
+            running = True
+
+            def __init__(self, *a, **kw):
+                pass
+
+            def start(self):
+                return self
+
+            def stop(self):
+                self.running = False
+        self.gui.camera.MjpegStream = Quiet
+        self.addCleanup(lambda: setattr(self.gui.camera, "kind_for", saved[0])
+                        or setattr(self.gui.camera, "online", saved[1])
+                        or setattr(self.gui.camera, "MjpegStream", saved[2]))
+        app.settings["printer_hosts"] = {FOUR.key: {"host": "192.168.1.50"}}
+        app.printer.set(FOUR.label)
+        self.wait(app.printer_tab_shown)
+        self.assertEqual(app.tabs.index(app.tabs.select()), 0)
+        app.after_send()
+        self.wait(lambda: app.tabs.index(app.tabs.select()) == 1)
+
+    def test_minimum_window_size_fits_what_is_shown(self):
+        size = self.gui.App.min_size
+        # (what the window's contents ask for, the screen) -> the smallest the window may go
+        self.assertEqual(size(1000, 700, 1920, 1080), (1000, 700))
+        self.assertEqual(size(500, 300, 1920, 1080), (800, 600))     # never below 800 x 600
+        self.assertEqual(size(2400, 1300, 1920, 1080), (1880, 1000))  # never bigger than the screen
+        app = self.app
+        app.fit_window()
+        self.root.update_idletasks()
+        w, h = self.root.minsize()
+        self.assertGreaterEqual(h, min(self.root.winfo_reqheight(), self.root.winfo_screenheight() - 80))
+        self.assertGreaterEqual(w, min(self.root.winfo_reqwidth(), self.root.winfo_screenwidth() - 40))
 
     def test_printer_screen_below_the_camera(self):
         from plateshift import camera, jpeg
@@ -621,7 +676,7 @@ class WindowTests(unittest.TestCase):
         app = self.app
 
         class FakeStream:
-            def __init__(self, host, on_frame, on_end):
+            def __init__(self, host, on_frame, on_end, **kw):
                 self.on_frame, self.running = on_frame, False
 
             def start(self):
@@ -660,22 +715,30 @@ class WindowTests(unittest.TestCase):
         # no serial number and check code yet: the camera shows, the screen doesn't
         app.settings["printer_hosts"] = {FOUR.key: {"host": "192.168.1.50"}}
         app.printer.set(FOUR.label)
-        self.wait(lambda: bool(app.cam_panel.winfo_manager()))
+        self.wait(app.printer_tab_shown)
+        app.show_tab("printer")
+        self.wait(lambda: app.cam_stream is not None)
         self.assertFalse(bool(app.screen.frame.winfo_manager()))
         # with them, the printer's screen appears below the camera and keeps up
         app.settings["printer_hosts"] = {FOUR.key: {"host": "192.168.1.50", "serial": "SN1", "check_code": "c0de"}}
         app.printer.set(ONE.label)
         app.printer.set(FOUR.label)
+        self.wait(app.printer_tab_shown)
+        app.show_tab("printer")
         self.wait(lambda: bool(app.screen.frame.winfo_manager()) and "Printing" in texts())
         self.assertEqual(asked[-1], ("flashforge", "192.168.1.50", "SN1", "c0de"))
         self.assertIn("42%", texts())
-        self.assertEqual(str(app.screen.frame.master), str(app.cam_panel))
+        self.assertEqual(str(app.screen.frame.master), str(app.printer_page))
         reply["detail"] = g.sendprint.SendError("no reply")
         app.screen_poll()
         self.wait(lambda: any("no reply" in t for t in texts()))
+        # back to converting: no more asking
+        app.show_tab("convert")
+        self.wait(lambda: app.screen_after is None)
         # another printer: gone, and no more asking
+        app.show_tab("printer")
         app.printer.set(ONE.label)
-        self.wait(lambda: not bool(app.cam_panel.winfo_manager()))
+        self.wait(lambda: not app.printer_tab_shown())
         self.assertIsNone(app.screen_after)
         count = len(asked)
         app.screen_poll()
@@ -728,8 +791,9 @@ class WindowTests(unittest.TestCase):
         address.set("192.168.1.77")
         stored = json.loads((self.tmp / "settings.json").read_text())["printer_hosts"][FOUR.key]
         self.assertEqual(stored, {"host": "192.168.1.77", "serial": "SN1", "check_code": "c"})
-        self.wait(lambda: bool(app.cam_panel.winfo_manager()))
-        self.assertTrue(app.cam_button.winfo_manager())   # a K1-style camera: Watch in browser
+        self.wait(app.printer_tab_shown)
+        app.show_tab("printer")
+        self.wait(lambda: bool(app.cam_button.winfo_manager()))   # a K1-style camera: Watch in browser
 
     def test_a_k1_camera_window_is_docked_in_the_panel(self):
         from plateshift import camera
@@ -768,15 +832,20 @@ class WindowTests(unittest.TestCase):
         self.addCleanup(restore)
         app.settings["printer_hosts"] = {FOUR.key: {"host": "192.168.1.60"}}
         app.printer.set(FOUR.label)
+        self.wait(app.printer_tab_shown)
+        app.show_tab("printer")
         self.wait(lambda: docked)
         self.assertEqual(docked, [(1234, app.cam_host.winfo_id())])
         self.assertTrue(started[-1].docking)
         self.assertTrue(app.cam_host.winfo_manager())
         self.assertFalse(app.cam_view.winfo_manager())
-        # another printer: the camera window closes
-        app.printer.set(ONE.label)
+        # back to converting: the camera window closes
+        app.show_tab("convert")
         self.wait(lambda: closed)
-        self.assertFalse(app.cam_panel.winfo_manager())
+        # another printer: the tab goes
+        app.show_tab("printer")
+        app.printer.set(ONE.label)
+        self.wait(lambda: not app.printer_tab_shown())
 
     def test_send_to_printer(self):
         from plateshift import sendprint
@@ -789,6 +858,8 @@ class WindowTests(unittest.TestCase):
         self.gui.sendprint.send = lambda conn, path, start, colours, materials: (
             calls.append((conn, path.name, start, colours, materials)) or sendprint.Sent(conn.host, path.name, start))
         self.addCleanup(setattr, self.gui.sendprint, "send", real)
+        switched = []
+        app.after_send = lambda: switched.append(1)
         app.send_dialog({"output": self.tmp / "Robot - K1.3mf", "target": target, "gcode": [gcode]})
         v = app.send_vars
         self.assertFalse(v["start"].get())       # never starts unless asked
@@ -797,6 +868,7 @@ class WindowTests(unittest.TestCase):
         v["host"].set("192.168.1.50")
         v["send"]()
         self.wait(lambda: calls and "Sent" in str(v["status"].cget("text")))
+        self.wait(lambda: switched)               # then the printer tab, to watch it
         conn, name, start, colours, materials = calls[0]
         self.assertEqual((conn.kind, conn.host, name, start), ("creality", "192.168.1.50", "Robot - K1.gcode", False))
         self.assertEqual((colours, materials), (["#FF0000"], ["PLA"]))

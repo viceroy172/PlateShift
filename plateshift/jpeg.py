@@ -55,7 +55,7 @@ def _lut(counts: bytes, symbols: bytes) -> list[int]:
 
 
 def _reduced_idct(n: int) -> list[list[float]]:
-    """n x n output from the n x n lowest coefficients (n = 4: half size, 2: quarter)"""
+    """n x n output from the n x n lowest coefficients (n = 8: full size, 4: half, 2: quarter)"""
     def c(u):
         return math.sqrt(0.5) if u == 0 else 1.0
     return [[0.5 * c(u) * math.cos((2 * x + 1) * u * math.pi / (2 * n)) for u in range(n)] for x in range(n)]
@@ -127,9 +127,9 @@ def _parse(data: bytes):
 
 
 def decode(data: bytes, scale: int = 2) -> tuple[int, int, bytes]:
-    """(width, height, RGB bytes) at 1/scale size; scale is 2 or 4"""
-    if scale not in (2, 4):
-        raise ValueError("scale must be 2 or 4")
+    """(width, height, RGB bytes) at 1/scale size; scale is 1, 2 or 4"""
+    if scale not in (1, 2, 4):
+        raise ValueError("scale must be 1, 2 or 4")
     n = 8 // scale
     frame, order, quant, huff, restart, scan = _parse(data)
     width, height, comps = frame
@@ -246,13 +246,19 @@ def _put_block(plane, stride, origin, f, m, n, only_dc):
         for y in range(n):
             plane[origin + y * stride:origin + y * stride + n] = row
         return
-    # rows: f is n x n (v, u) -> tmp[v][x], then columns -> out[y][x]
-    tmp = [[sum(m[x][u] * f[v * n + u] for u in range(n)) for x in range(n)] for v in range(n)]
+    # rows: f is n x n (v, u) -> tmp[v][x], then columns -> out[y][x]; most coefficients
+    # are zero, so only the rows and terms that aren't are worked out
+    rows = []
+    for v in range(n):
+        terms = [(u, f[v * n + u]) for u in range(n) if f[v * n + u]]
+        if terms:
+            rows.append((v, [sum(m[x][u] * c for u, c in terms) for x in range(n)]))
     for y in range(n):
         my = m[y]
         start = origin + y * stride
+        weighted = [(my[v], t) for v, t in rows]
         for x in range(n):
-            val = int(sum(my[v] * tmp[v][x] for v in range(n)) + 128.5)
+            val = int(sum(w * t[x] for w, t in weighted) + 128.5)
             plane[start + x] = 0 if val < 0 else 255 if val > 255 else val
 
 

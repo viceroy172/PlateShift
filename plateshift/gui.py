@@ -180,7 +180,7 @@ class App:
         self.slicers: dict[str, Slicer] = {s.label: s for s in find_slicers()}
         self.tester: Slicer | None = None
         root.title("PlateShift")
-        root.minsize(680, 460)
+        root.minsize(800, 600)
         # tk drops images nobody holds, so keep them
         self.icons = {size: tk.PhotoImage(data=data) for size, data in ICONS.items()}
         try:
@@ -198,7 +198,17 @@ class App:
         self.progress_style = _blue_progress(style)
         self.header(root)
 
-        top = ttk.Frame(root, padding=(12, 12, 12, 4))
+        # tabs: converting, and the printer's camera and screen while it's online
+        self.tabs = ttk.Notebook(root)
+        self.tabs.pack(fill="both", expand=True, pady=(6, 0))
+        page = self.convert_page = ttk.Frame(self.tabs)
+        self.printer_page = ttk.Frame(self.tabs, padding=12)
+        self.tabs.add(page, text="Convert")
+        self.tabs.add(self.printer_page, text="Printer")
+        self.tabs.hide(self.printer_page)
+        self.tabs.bind("<<NotebookTabChanged>>", lambda e: self.tab_changed())
+
+        top = ttk.Frame(page, padding=(12, 12, 12, 4))
         top.pack(fill="x")
         top.columnconfigure(1, weight=1)
         ttk.Label(top, text="Target printer").grid(row=0, column=0, sticky="w")
@@ -269,16 +279,16 @@ class App:
         for var in (self.printer, self.check):
             var.trace_add("write", lambda *_: self.remember())
 
-        self.hint = ttk.Label(root, padding=(12, 2), foreground=MUTED,
+        self.hint = ttk.Label(page, padding=(12, 2), foreground=MUTED,
                               text="Choose files, or drop .3mf files, folders or zips on this window. Converted copies are "
                                    "saved next to the originals; open them with File → Open Project.")
         self.hint.pack(fill="x")
         # wrap rather than cut off when the window is narrow
         self.hint.bind("<Configure>", lambda e: self.hint.configure(wraplength=max(200, e.width - 24)))
 
-        self.plan_frame = ttk.Frame(root, padding=(12, 6, 12, 0))
+        self.plan_frame = ttk.Frame(page, padding=(12, 6, 12, 0))
 
-        status = ttk.Frame(root, padding=(12, 4, 12, 12))
+        status = ttk.Frame(page, padding=(12, 4, 12, 12))
         status.pack(side="bottom", fill="x")
         self.progress = ttk.Progressbar(status, mode="determinate", length=160, style=self.progress_style)
         self.progress.pack(side="left")
@@ -288,9 +298,9 @@ class App:
         self.show = ttk.Button(status, text="Show in folder", command=self.show_in_folder)
         self.open_button = ttk.Button(status, text="Open", command=self.open_last)
 
-        self.log_frame = ttk.Frame(root, padding=(12, 12, 12, 4))
+        self.log_frame = ttk.Frame(page, padding=(12, 12, 12, 4))
         self.log_frame.pack(fill="both", expand=True)
-        self.log = tk.Text(self.log_frame, wrap="word", height=12, state="disabled", font=mono_font(9))
+        self.log = tk.Text(self.log_frame, wrap="word", height=8, state="disabled", font=mono_font(9))
         self.log.tag_configure("ok", foreground=OK_COLOUR)
         self.log.tag_configure("fail", foreground=FAIL_COLOUR)
         self.log.tag_configure("done", foreground=OK_COLOUR, font=ui_font(10, "bold"))
@@ -299,17 +309,18 @@ class App:
         self.log.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
-        # the printer's camera, beside the log while the printer is online
-        self.cam_panel = ttk.Frame(self.log_frame, padding=(10, 0, 0, 0))
+        # the printer tab: its camera, and beside it the printer's own screen
+        self.cam_panel = ttk.Frame(self.printer_page)
+        self.cam_panel.pack(side="left", anchor="n")
         self.cam_caption = ttk.Label(self.cam_panel, font=ui_font(9, "bold"))
         self.cam_caption.pack(anchor="w")
-        self.cam_image = tk.PhotoImage(width=camera.PREVIEW[0], height=camera.PREVIEW[1])
+        self.cam_image = tk.PhotoImage(width=camera.FULL[0], height=camera.FULL[1])
         self.cam_view = ttk.Label(self.cam_panel, image=self.cam_image, compound="center",
-                                  foreground=MUTED, wraplength=camera.PREVIEW[0] - 20, justify="center")
+                                  foreground=MUTED, wraplength=camera.FULL[0] - 40, justify="center")
         self.cam_view.pack(pady=(4, 0))
         self.cam_button = ttk.Button(self.cam_panel, text="Watch in browser", command=self.camera_in_browser)
         # a K1's camera: a browser app window, docked here on Windows
-        self.cam_host = tk.Frame(self.cam_panel, width=camera.WIDE_PREVIEW[0], height=camera.WIDE_PREVIEW[1],
+        self.cam_host = tk.Frame(self.cam_panel, width=camera.WIDE_FULL[0], height=camera.WIDE_FULL[1],
                                  bg="black")
         self.cam_host.bind("<Configure>", lambda e: self.camera_refit())
         self.cam_app = None
@@ -318,11 +329,14 @@ class App:
         self.cam_stream = None
         self.cam_current = None   # (printer key, address, kind) being shown
         self.cam_after = None
-        # the printer's own screen below its camera: temperatures, filaments, the job
-        self.screen = screen.Panel(self.cam_panel)
+        self.cam_want = None     # (target, kind, address) whose tab is shown
+        self.cam_switch = False  # open the printer tab once it's there (after sending)
+        # the printer's own screen: temperatures, filaments, the job
+        self.screen = screen.Panel(self.printer_page)
         self.screen_conn = None
         self.screen_after = None
         root.after(1500, self.camera_tick)
+        root.after(300, self.fit_window)
         root.protocol("WM_DELETE_WINDOW", self.quit)
 
         if not dnd.enable(root, self.handle_files):
@@ -520,6 +534,7 @@ class App:
         for child in self.plan_frame.winfo_children():
             child.destroy()
         self.plan_frame.pack(fill="x", before=self.log_frame)
+        self.root.after_idle(self.fit_window)
 
         word = target.slot_word
         heads = [str(i) for i in range(1, target.toolheads + 1)]
@@ -1445,6 +1460,7 @@ class App:
                         text += "\n⚠ " + "\n⚠ ".join(notes)
                     say(text, OK_COLOUR if not notes else WARN_COLOUR)
                     self.write(text.replace("\n", "\n  "))
+                    self.later(self.after_send)   # then watch it in the printer tab
                 except Exception as exc:  # anything: say so, never leave the window stuck
                     problem = str(exc) if isinstance(exc, sendprint.SendError) else _explain(exc)
                     done = f" ({len(sent_names)} sent before it stopped)" if sent_names else ""
@@ -1476,7 +1492,7 @@ class App:
         self.cam_after = self.root.after(15000, self.camera_tick)
         want = self.camera_wanted()
         if want is None:
-            self.camera_show(None)
+            self.camera_available(None)
             return
         target, kind, host = want
         if self.cam_current == (target.key, host, kind) and (
@@ -1493,8 +1509,60 @@ class App:
 
         def work():
             up = camera.online(kind, host)
-            self.later(lambda: self.camera_show(want if up and want == self.camera_wanted() else None))
+            self.later(lambda: self.camera_available(want if up and want == self.camera_wanted() else None))
         threading.Thread(target=work, daemon=True).start()
+
+    # --- tabs ---------------------------------------------------------------
+
+    def printer_tab_shown(self) -> bool:
+        return self.tabs.tab(self.printer_page, "state") != "hidden"
+
+    def printer_tab_open(self) -> bool:
+        return self.printer_tab_shown() and self.tabs.select() == str(self.printer_page)
+
+    def show_tab(self, name: str):
+        page = {"convert": self.convert_page, "printer": self.printer_page}[name]
+        if page is self.printer_page and not self.printer_tab_shown():
+            return
+        self.tabs.select(page)
+        self.tab_changed()
+
+    def tab_changed(self):
+        """the camera and printer screen only run while their tab is open"""
+        want = self.cam_want
+        if self.printer_tab_open() and want is not None:
+            target, kind, host = want
+            if self.cam_current != (target.key, host, kind):
+                self.camera_show(want)
+        elif self.cam_current is not None:
+            self.camera_show(None)
+        self.fit_window()
+
+    def camera_available(self, want):
+        """the chosen printer's camera can be shown (or not): its tab comes and goes"""
+        self.cam_want = want
+        if want is None:
+            self.cam_switch = False
+            if self.printer_tab_shown():
+                if self.printer_tab_open():
+                    self.tabs.select(self.convert_page)
+                self.tabs.hide(self.printer_page)
+            self.camera_show(None)
+            return
+        if not self.printer_tab_shown():
+            self.tabs.add(self.printer_page)   # a hidden tab comes back in its place
+        if self.cam_switch:
+            self.cam_switch = False
+            self.tabs.select(self.printer_page)
+        self.tab_changed()
+
+    def after_send(self):
+        """after sending a print: watch it in the printer tab"""
+        if self.printer_tab_shown():
+            self.show_tab("printer")
+        else:
+            self.cam_switch = True   # the address was only just saved: once the printer answers
+            self.camera_tick()
 
     def camera_show(self, want):
         if self.cam_stream is not None:
@@ -1504,14 +1572,13 @@ class App:
         if want is None:
             self.cam_current = None
             self.screen_stop()
-            self.cam_panel.pack_forget()
             return
         target, kind, host = want
         if self.cam_closed_by_user and self.cam_closed_by_user[0] != target.key:
             self.cam_closed_by_user = None   # another printer: its camera may open again
         self.cam_current = (target.key, host, kind)
         self.cam_caption.configure(text=f"{camera.name(target)} camera")
-        self.cam_image.configure(width=camera.PREVIEW[0], height=camera.PREVIEW[1])
+        self.cam_image.configure(width=camera.FULL[0], height=camera.FULL[1])
         self.cam_image.blank()
         self.cam_host.pack_forget()
         if not self.cam_view.winfo_manager():
@@ -1526,14 +1593,12 @@ class App:
 
             def ended(reason):
                 self.later(lambda: box and self.cam_stream is box[0] and self.camera_lost(reason))
-            stream = camera.MjpegStream(host, frame, ended)
+            stream = camera.MjpegStream(host, frame, ended, scale=1)
             box.append(stream)
             self.cam_stream = stream.start()
         else:
             self.camera_app(target, host)
         self.screen_start(target, host)
-        if not self.cam_panel.winfo_manager():
-            self.cam_panel.pack(side="right", fill="y", before=self.log)
 
     # --- the printer's screen -----------------------------------------------
 
@@ -1553,7 +1618,7 @@ class App:
         self.screen_conn = sendprint.Connection("flashforge", host, serial, check)
         self.screen_model = camera.name(target)
         self.screen.offline("Asking the printer…", self.screen_model)
-        self.screen.frame.pack(pady=(8, 0), anchor="n")
+        self.screen.frame.pack(side="left", anchor="n", padx=(16, 0), pady=(22, 0))
         self.screen_poll()
 
     def screen_stop(self):
@@ -1604,21 +1669,30 @@ class App:
             top = max(0, usable - height)
         return height, top
 
+    @staticmethod
+    def min_size(want_width: int, want_height: int, screen_width: int, screen_height: int) -> tuple[int, int]:
+        """the smallest the window may go: what its contents ask for, within the screen
+        (40 and 80 for the window's edges, title bar and taskbar), and never below 800 x 600"""
+        return (max(800, min(want_width, screen_width - 40)), max(600, min(want_height, screen_height - 80)))
+
     def fit_window(self):
-        """grow the window so the camera and the printer's screen aren't cut off"""
+        """the window can't be made smaller than its contents need, and grows when they need
+        more (the printer tab, the colour panel, a print's progress), staying on the screen"""
         root = self.root
-        if root.state() != "normal" or not self.cam_panel.winfo_manager():
-            return   # maximised or full screen: the user's choice
         root.update_idletasks()
+        min_width, min_height = self.min_size(root.winfo_reqwidth(), root.winfo_reqheight(),
+                                              root.winfo_screenwidth(), root.winfo_screenheight())
+        root.minsize(min_width, min_height)
+        if root.state() != "normal":
+            return   # maximised or full screen: the user's choice
         match = re.match(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", root.geometry())
         if not match:
             return
         width, height, x, top = (int(match.group(i)) for i in range(1, 5))
-        room = self.log_frame.winfo_height() - 16   # the frame's padding
-        new_height, new_top = self.grown(height, top, room, self.cam_panel.winfo_reqheight(),
-                                         root.winfo_screenheight())
-        if (new_height, new_top) != (height, top):
-            root.geometry(f"{width}x{new_height}{x:+d}{new_top:+d}")
+        new_height, new_top = self.grown(height, top, height, min_height, root.winfo_screenheight())
+        new_width = max(width, min_width)
+        if (new_width, new_height, new_top) != (width, height, top):
+            root.geometry(f"{new_width}x{new_height}{x:+d}{new_top:+d}")
 
     def camera_app(self, target, host):
         """a K1's camera: the browser's app window, docked in the panel on Windows,
@@ -1635,7 +1709,7 @@ class App:
             self.cam_view.configure(text=str(exc))
             return
         self.root.update_idletasks()
-        w, h = camera.WIDE_PREVIEW
+        w, h = camera.WIDE_FULL
         if dock.AVAILABLE:
             self.cam_view.pack_forget()
             self.cam_host.pack(pady=(4, 0), after=self.cam_caption)

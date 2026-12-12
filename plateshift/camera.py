@@ -56,6 +56,8 @@ def kind_for(target) -> str | None:
 PORTS = {MJPEG: 8080, WEBRTC: 8000}
 PREVIEW = (320, 240)   # the size shown in the window: half of a Flashforge camera's 640 x 480
 WIDE_PREVIEW = (320, 180)   # a K1's 16:9 camera
+FULL = (640, 480)   # in the printer tab: a Flashforge camera's own size
+WIDE_FULL = (640, 360)   # and a K1's, 16:9
 
 
 def online(kind: str, host: str, timeout: float = 1.0) -> bool:

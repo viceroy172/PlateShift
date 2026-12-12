@@ -38,6 +38,21 @@ class JpegTests(unittest.TestCase):
         self.assertTrue(near(self.pixel(w, rgb, 2, 4), (255, 0, 0)))
         self.assertTrue(near(self.pixel(w, rgb, 13, 4), (0, 0, 255)))
 
+    def test_full_size(self):
+        w, h, rgb = jpeg.decode(RED_BLUE, 1)
+        self.assertEqual((w, h, len(rgb)), (32, 16, 32 * 16 * 3))
+        self.assertTrue(near(self.pixel(w, rgb, 4, 8), (255, 0, 0)))
+        self.assertTrue(near(self.pixel(w, rgb, 27, 8), (0, 0, 255)))
+
+    def test_a_camera_frame_at_full_size_is_quick_enough(self):
+        import time
+        from pathlib import Path
+        frame = (Path(__file__).resolve().parents[1] / "tools" / "camera_frame.jpg").read_bytes()
+        start = time.perf_counter()
+        w, h, rgb = jpeg.decode(frame, 1)
+        self.assertEqual((w, h), (640, 480))
+        self.assertLess(time.perf_counter() - start, 1.0)   # a picture a second at the very least
+
     def test_quarter_size(self):
         w, h, rgb = jpeg.decode(RED_BLUE, 4)
         self.assertEqual((w, h), (8, 4))
