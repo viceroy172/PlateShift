@@ -17,7 +17,8 @@ import webbrowser
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import REPO_URL, __version__, bugreport, catalogue, changes, dnd, inputs, integration, loadsheet, sendprint, typeahead
+from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, inputs, integration, loadsheet,
+               sendprint, typeahead)
 from .icon_data import ICONS
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
 from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, mix_slicer,
@@ -1229,6 +1230,20 @@ class App:
         def say(text: str, colour: str = MUTED):
             self.later(lambda: status.winfo_exists() and status.configure(text=text, fg=colour))
 
+        def watch():
+            address = host.get().strip()
+            if not address:
+                status.configure(text="Type the printer's address first.", fg=FAIL_COLOUR)
+                return
+            try:
+                camera.open_viewer(target, address)
+            except (camera.CameraError, OSError) as exc:
+                status.configure(text=f"✗ {exc}", fg=FAIL_COLOUR)
+                return
+            status.configure(text="The camera opens in your browser.", fg=MUTED)
+        if camera.kind_for(target):
+            ttk.Button(buttons, text="Camera", command=watch).pack(side="left", padx=(0, 24))
+
         def go():
             address = host.get().strip()
             if not address:
@@ -1265,7 +1280,8 @@ class App:
                     colours, materials = sendprint.gcode_filaments(upload)
                     say("Starting the print…" if starting else "Sending…")
                     sent = sendprint.send(conn, upload, starting, colours, materials)
-                    text = (f"✓ Printing {sent.file} on {target.label}." if sent.started else
+                    watching = " Watch the start with Camera." if camera.kind_for(target) else ""
+                    text = (f"✓ Printing {sent.file} on {target.label}.{watching}" if sent.started else
                             f"✓ Sent {sent.file} to {target.label}. Start it from the printer's screen.")
                     if sent.notes:
                         text += "\n⚠ " + "\n⚠ ".join(sent.notes)
@@ -1281,7 +1297,7 @@ class App:
         send.configure(command=go)
         win.bind("<Escape>", lambda e: win.destroy())
         self.send_vars = {"host": host, "serial": serial, "check": check, "start": start, "plate": plate,
-                          "send": go, "status": status}  # for tests
+                          "send": go, "status": status, "watch": watch}  # for tests
 
     # --- problem reports ---------------------------------------------------
 

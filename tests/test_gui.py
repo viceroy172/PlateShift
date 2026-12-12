@@ -592,6 +592,14 @@ class WindowTests(unittest.TestCase):
         # and the address is offered next time
         app.send_dialog({"output": self.tmp / "Robot - K1.3mf", "target": target, "gcode": [gcode]})
         self.assertEqual(app.send_vars["host"].get(), "192.168.1.50")
+        # the camera opens in the browser for a K1
+        opened = []
+        real_open = self.gui.camera.open_viewer
+        self.gui.camera.open_viewer = lambda t, host: opened.append((t.key, host))
+        self.addCleanup(setattr, self.gui.camera, "open_viewer", real_open)
+        app.send_vars["watch"]()
+        self.assertEqual(opened, [("k1", "192.168.1.50")])
+        self.assertIn("browser", str(app.send_vars["status"].cget("text")))
 
     def test_send_window_fills_in_from_flash_studio(self):
         app = self.app
