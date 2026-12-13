@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from plateshift.printers import BY_KEY, TARGETS  # noqa: E402
+from plateshift.printers import BY_KEY, HEAT_LIMITS, TARGETS, heat_limits  # noqa: E402
 
 
 class PrinterListTests(unittest.TestCase):
@@ -26,6 +26,17 @@ class PrinterListTests(unittest.TestCase):
                 self.assertTrue(set(t.slicers) <= {"Flash Studio", "OrcaSlicer", "Creality Print"})
                 if t.toolheads == 1:
                     self.assertIn("single colour", t.label)
+
+    def test_heat_limits_are_for_known_printers_and_sensible(self):
+        for key, (nozzle, bed) in HEAT_LIMITS.items():
+            with self.subTest(key):
+                self.assertIn(key, BY_KEY)
+                self.assertTrue(250 <= nozzle <= 450, nozzle)
+                self.assertTrue(bed == 0 or 60 <= bed <= 150, bed)
+        self.assertEqual(heat_limits(BY_KEY["ad5m"]), (280, 110))
+        self.assertEqual(heat_limits(BY_KEY["k1maxcfs"]), heat_limits(BY_KEY["k1max"]))
+        # a printer whose maker's figures aren't known has no limit
+        self.assertEqual(heat_limits(BY_KEY["a5"]), (0, 0))
 
     def test_one_nozzle_colour_printers_say_slot(self):
         for key in ("ad5x", "k1cfs", "k1maxcfs", "k1max2025cfs", "k2plus", "sparkxi7", "sparkxi8"):

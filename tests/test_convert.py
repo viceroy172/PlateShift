@@ -754,6 +754,62 @@ class SpeedTests(unittest.TestCase):
         self.assertIn("250 mm/s", slowed[0])
 
 
+class HeatLimitTests(unittest.TestCase):
+    """no filament asks for more heat than the printer has"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        root = make_profiles(self.tmp / "profiles")
+        fil = root / "Testvendor" / "filament"
+        # made for another printer, as a preset of your own or a borrowed one can be
+        _write(fil / "Generic PC @T.json", {
+            "name": "Generic PC @T", "inherits": "Generic PLA @System", "instantiation": "true",
+            "compatible_printers": ["Someone else"], "filament_type": ["PC"], "nozzle_temperature": ["300"],
+            "nozzle_temperature_initial_layer": ["305"], "hot_plate_temp": ["115"],
+            "hot_plate_temp_initial_layer": ["115"], "textured_plate_temp": ["100"]})
+        self.lib = ProfileLibrary(root, "Testvendor")
+        import plateshift.printers as printers
+        saved = dict(printers.HEAT_LIMITS)
+        printers.HEAT_LIMITS[TARGET.key] = (280, 110)
+        self.addCleanup(lambda: (printers.HEAT_LIMITS.clear(), printers.HEAT_LIMITS.update(saved)))
+
+    def convert(self, preset: str):
+        src = write_project(self.tmp / "in.3mf", bambu_settings(curr_bed_type="High Temp Plate"), [[(128, 128)]])
+        out = self.tmp / "out.3mf"
+        report = convert(src, out, TARGET, self.lib, overrides={1: preset})
+        return report, json.loads(read(out, "Metadata/project_settings.config"))
+
+    def test_too_hot_comes_down_to_the_printers_maximum_and_says_so(self):
+        report, s = self.convert("Generic PC @T")
+        self.assertEqual(s["nozzle_temperature"][0], "280")
+        self.assertEqual(s["nozzle_temperature_initial_layer"][0], "280")
+        self.assertEqual(s["hot_plate_temp"][0], "110")
+        self.assertEqual(s["textured_plate_temp"][0], "100")   # within the limit: as it was
+        hot = [w for w in report.warnings if "°C" in w]
+        self.assertEqual(len(hot), 2, report.warnings)
+        self.assertIn("nozzle goes up to 280°C", hot[0])
+        self.assertIn("Generic PC @T 305°C", hot[0])
+        self.assertIn("bed goes up to 110°C", hot[1])
+
+    def test_the_makers_own_presets_show_what_the_printer_really_takes(self):
+        # the maker's published figure is 280, but its own preset for this printer asks 295
+        _write(self.tmp / "profiles" / "Testvendor" / "filament" / "Testvendor PPS @T.json", {
+            "name": "Testvendor PPS @T", "inherits": "Generic PLA @System", "instantiation": "true",
+            "compatible_printers": [MACHINE], "filament_type": ["PPS"], "nozzle_temperature": ["295"]})
+        self.lib = ProfileLibrary(self.tmp / "profiles", "Testvendor")
+        report, s = self.convert("Testvendor PPS @T")
+        self.assertEqual(s["nozzle_temperature"][0], "295")
+        report, s = self.convert("Generic PC @T")
+        self.assertEqual(s["nozzle_temperature"][0], "295")
+        self.assertIn("nozzle goes up to 295°C", " ".join(report.warnings))
+
+    def test_within_the_limits_nothing_changes(self):
+        report, s = self.convert("Generic PLA @T")
+        self.assertEqual(s["nozzle_temperature"][0], "210")
+        self.assertFalse([w for w in report.warnings if "°C" in w], report.warnings)
+
+
 def _first_of(value):
     return value[0] if isinstance(value, list) else value
 

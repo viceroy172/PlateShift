@@ -134,3 +134,22 @@ TARGETS = [
 ]
 
 BY_KEY = {t.key: t for t in TARGETS}
+
+# the hottest each printer's nozzle and bed go (°C), from the makers' published specs
+# (checked 2026-12-13). where the maker's own pages disagree the higher figure is
+# used: a limit set too low would make a print colder than its filament needs. a
+# printer left out, or a 0, has no limit, as before
+HEAT_LIMITS: dict[str, tuple[int, int]] = {
+    "c5p": (320, 120), "c5": (320, 120), "ad5x": (300, 110), "ad5m": (280, 110), "ad5mpro": (280, 110),
+    "g3u": (350, 120), "g4pro": (320, 0),
+    "k1": (300, 100), "k1c": (300, 100), "k1se": (300, 100), "k1max": (300, 120),
+    "k1cfs": (300, 100), "k1ccfs": (300, 100), "k1secfs": (300, 100), "k1maxcfs": (300, 120),
+    "k2": (300, 100), "k2plus": (350, 120), "k2pro": (300, 110), "k2se": (300, 100),
+    "sparkxi7": (300, 100), "sparkxi8": (300, 100),
+    "u1": (300, 100),
+}
+
+
+def heat_limits(target: Target) -> tuple[int, int]:
+    """(nozzle, bed) maximum in °C; 0 where it isn't known"""
+    return HEAT_LIMITS.get(target.key, (0, 0))

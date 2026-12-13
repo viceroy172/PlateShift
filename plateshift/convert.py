@@ -1171,6 +1171,67 @@ BED_TEMPS = {
 }
 
 
+NOZZLE_TEMPS = ("nozzle_temperature", "nozzle_temperature_initial_layer")
+
+
+BED_KEYS = tuple(k for plate in BED_TEMPS.values() for k in (plate, plate + "_initial_layer"))
+
+
+def _makers_hottest(lib: ProfileLibrary, machine: str) -> tuple[float, float]:
+    """the hottest nozzle and bed the maker's own filament presets for this printer ask
+    for: what the printer really takes, which can be more than its published figure"""
+    cache = lib.__dict__.setdefault("_hottest", {})
+    if machine not in cache:
+        nozzle = bed = 0.0
+        try:
+            presets = lib.compatible("filament", machine)
+        except (KeyError, ValueError, OSError):
+            presets = []
+        # only presets naming this printer: a brand's presets for all its printers say nothing
+        # about this one
+        for f in (f for f in presets if f.get("_explicit")):
+            nozzle = max([nozzle] + [_as_float(f.get(k), 0.0) for k in NOZZLE_TEMPS])
+            bed = max([bed] + [_as_float(f.get(k), 0.0) for k in BED_KEYS])
+        cache[machine] = (nozzle, bed)
+    return cache[machine]
+
+
+def _within_heat_limits(out: dict, target: Target, chosen: list[dict], report: "Report",
+                        lib: ProfileLibrary | None = None) -> None:
+    """no filament set hotter than the printer's nozzle or bed goes: firmware refuses a
+    temperature past its limit and stops the print. the limit is the maker's published
+    figure, or the hottest its own presets for the printer go if that's more"""
+    from .printers import heat_limits
+    nozzle_max, bed_max = heat_limits(target)
+    if lib is not None and (nozzle_max or bed_max):
+        hottest = _makers_hottest(lib, target.machine)
+        nozzle_max = nozzle_max and max(nozzle_max, int(hottest[0]))
+        bed_max = bed_max and max(bed_max, int(hottest[1]))
+    word = target.slot_word
+    bed_keys = BED_KEYS
+    plate_key = BED_TEMPS.get(str(out.get("curr_bed_type") or ""))
+    for limit, keys, shown, part in ((nozzle_max, NOZZLE_TEMPS, NOZZLE_TEMPS, "nozzle"),
+                                     (bed_max, bed_keys, (plate_key, f"{plate_key}_initial_layer"), "bed")):
+        if not limit:
+            continue
+        too_hot: dict[int, float] = {}
+        for key in keys:
+            values = out.get(key)
+            if not isinstance(values, list):
+                continue
+            for i, v in enumerate(values):
+                t = _as_float(v, 0.0)
+                if t > limit:
+                    values[i] = str(limit)
+                    if key in shown:
+                        too_hot[i] = max(too_hot.get(i, 0.0), t)
+        if too_hot:
+            names = ", ".join(f"{word} {i + 1} {chosen[i].get('name', '') if i < len(chosen) else ''} {t:g}°C"
+                              for i, t in sorted(too_hot.items()))
+            report.warnings.append(f"the {target.label}'s {part} goes up to {limit}°C, "
+                                   f"so these print at {limit}°C: {names}")
+
+
 def _bed_type(default: str, current: str, filaments: list[dict]) -> str:
     """the printer's default plate if every filament can use it, else the project's,
     else the first plate they all can. slicers refuse e.g. PETG on a Cool Plate"""
@@ -1255,6 +1316,7 @@ def _rewrite_settings(src: dict, lib: ProfileLibrary, target: Target, overrides:
         if key not in out:
             out[key] = [_any_nozzle(out)] * len(reps)
     _identity(out, lib, machine, process, chosen, changed, slot_colours)
+    _within_heat_limits(out, target, chosen, report, lib)
     _write_mixes(out, src, mixes, slicer, toolheads)
     if mixes and target.slot == "Slot":
         report.warnings.append(
