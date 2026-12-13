@@ -121,7 +121,7 @@ class MjpegStream:
                     continue
                 shown = time.monotonic()
                 try:
-                    w, h, rgb = jpeg.decode(frame, self.scale)
+                    w, h, rgb = jpeg.decode_fast(frame, self.scale)
                 except (jpeg.JpegError, IndexError, ValueError):
                     continue   # one damaged frame; the next will do
                 self.on_frame(jpeg.ppm(w, h, rgb))

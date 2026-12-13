@@ -6,12 +6,19 @@ Python's standard library, so camera frames are decoded here. Only what printer
 cameras send is handled: baseline (sequential, Huffman) JPEG with 1 or 3 components,
 any sampling factors, restart markers allowed. Frames are decoded at half or quarter
 size, which needs only the low-frequency corner of each block: much less work, and a
-preview doesn't need more."""
+preview doesn't need more.
+
+On Windows, decode_fast hands frames to Windows' own decoder (GDI+) instead. Python's
+decoder takes about a third of a second for a full-size frame and holds the lock every
+Python thread shares while it does, so the window stutters, worst of all while it's
+being dragged; Windows' takes a few milliseconds and lets the window carry on."""
 
 from __future__ import annotations
 
 import math
 import re
+import sys
+import threading
 
 ZIGZAG = (
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14,
@@ -293,6 +300,124 @@ def _to_rgb(comps, hmax, vmax, w, h, n):
             out[i + 2] = 0 if blue < 0 else 255 if blue > 255 else blue
             i += 3
     return bytes(out)
+
+
+def decode_fast(data: bytes, scale: int = 2) -> tuple[int, int, bytes]:
+    """decode(), by Windows' own decoder where there is one"""
+    if scale not in (1, 2, 4):
+        raise ValueError("scale must be 1, 2 or 4")
+    got = _windows_decode(data) if sys.platform == "win32" and data[:2] == b"\xff\xd8" else None
+    if got is None:
+        return decode(data, scale)
+    w, h, rgb = got
+    return (w, h, rgb) if scale == 1 else _shrink(w, h, rgb, scale)
+
+
+def _shrink(w: int, h: int, rgb: bytes, scale: int) -> tuple[int, int, bytes]:
+    """every scale-th pixel of every scale-th row, the size decode() gives"""
+    out_w, out_h = (w + scale - 1) // scale, (h + scale - 1) // scale
+    out = bytearray(out_w * out_h * 3)
+    step, row_out = 3 * scale, out_w * 3
+    for j, y in enumerate(range(0, h, scale)):
+        row = rgb[y * w * 3:(y + 1) * w * 3]
+        dest = out[j * row_out:(j + 1) * row_out]
+        for c in range(3):
+            dest[c::3] = row[c::step]
+        out[j * row_out:(j + 1) * row_out] = dest
+    return out_w, out_h, bytes(out)
+
+
+# --- Windows' own decoder, GDI+ ---------------------------------------------
+
+_gdip_lock = threading.Lock()
+_gdip = None   # None: not tried yet; False: not there
+
+
+def _gdiplus():
+    global _gdip
+    with _gdip_lock:
+        if _gdip is None:
+            try:
+                _gdip = _load_gdiplus()
+            except (OSError, AttributeError):
+                _gdip = False
+        return _gdip or None
+
+
+def _load_gdiplus():
+    import ctypes
+    from ctypes import wintypes
+
+    class StartupInput(ctypes.Structure):
+        _fields_ = [("version", ctypes.c_uint32), ("debug_callback", ctypes.c_void_p),
+                    ("no_background_thread", wintypes.BOOL), ("no_external_codecs", wintypes.BOOL)]
+
+    class Rect(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_int), ("y", ctypes.c_int), ("width", ctypes.c_int), ("height", ctypes.c_int)]
+
+    class BitmapData(ctypes.Structure):
+        _fields_ = [("width", ctypes.c_uint), ("height", ctypes.c_uint), ("stride", ctypes.c_int),
+                    ("format", ctypes.c_int), ("scan0", ctypes.c_void_p), ("reserved", ctypes.c_size_t)]
+
+    g, shl = ctypes.WinDLL("gdiplus"), ctypes.WinDLL("shlwapi")
+    vp, uint_p = ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)
+    g.GdiplusStartup.argtypes = [ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(StartupInput), vp]
+    g.GdipCreateBitmapFromStream.argtypes = [vp, ctypes.POINTER(vp)]
+    g.GdipGetImageWidth.argtypes = g.GdipGetImageHeight.argtypes = [vp, uint_p]
+    g.GdipBitmapLockBits.argtypes = [vp, ctypes.POINTER(Rect), ctypes.c_uint, ctypes.c_int,
+                                     ctypes.POINTER(BitmapData)]
+    g.GdipBitmapUnlockBits.argtypes = [vp, ctypes.POINTER(BitmapData)]
+    g.GdipDisposeImage.argtypes = [vp]
+    shl.SHCreateMemStream.argtypes = [ctypes.c_char_p, ctypes.c_uint]
+    shl.SHCreateMemStream.restype = vp
+    token = ctypes.c_size_t()
+    if g.GdiplusStartup(ctypes.byref(token), ctypes.byref(StartupInput(1, None, False, False)), None) != 0:
+        raise OSError("GDI+ didn't start")
+    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, vp)
+    return ctypes, g, shl, Rect, BitmapData, release
+
+
+PIXEL_24BPP_RGB, LOCK_READ = 0x21808, 1   # GDI+'s 24-bit format is B, G, R in memory
+
+
+def _windows_decode(data: bytes) -> tuple[int, int, bytes] | None:
+    """(width, height, RGB bytes), or None when GDI+ isn't there or can't read it"""
+    lib = _gdiplus()
+    if lib is None:
+        return None
+    ctypes, g, shl, Rect, BitmapData, release = lib
+    stream = shl.SHCreateMemStream(data, len(data))
+    if not stream:
+        return None
+    bitmap = ctypes.c_void_p()
+    try:
+        if g.GdipCreateBitmapFromStream(stream, ctypes.byref(bitmap)) != 0 or not bitmap:
+            return None
+        w, h = ctypes.c_uint(), ctypes.c_uint()
+        g.GdipGetImageWidth(bitmap, ctypes.byref(w))
+        g.GdipGetImageHeight(bitmap, ctypes.byref(h))
+        w, h = w.value, h.value
+        locked = BitmapData()
+        if not (w and h) or g.GdipBitmapLockBits(bitmap, ctypes.byref(Rect(0, 0, w, h)), LOCK_READ,
+                                                 PIXEL_24BPP_RGB, ctypes.byref(locked)) != 0:
+            return None
+        try:
+            stride, row = locked.stride, w * 3
+            if stride <= 0:
+                return None
+            raw = ctypes.string_at(locked.scan0, stride * h)
+        finally:
+            g.GdipBitmapUnlockBits(bitmap, ctypes.byref(locked))
+        bgr = raw if stride == row else b"".join(raw[y * stride:y * stride + row] for y in range(h))
+        rgb = bytearray(len(bgr))
+        rgb[0::3], rgb[1::3], rgb[2::3] = bgr[2::3], bgr[1::3], bgr[0::3]
+        return w, h, bytes(rgb)
+    finally:
+        if bitmap:
+            g.GdipDisposeImage(bitmap)
+        vtable = ctypes.cast(ctypes.cast(stream, ctypes.POINTER(ctypes.c_void_p))[0],
+                             ctypes.POINTER(ctypes.c_void_p))
+        release(vtable[2])(stream)   # IUnknown::Release
 
 
 def ppm(width: int, height: int, rgb: bytes) -> bytes:

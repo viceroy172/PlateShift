@@ -53,6 +53,31 @@ class JpegTests(unittest.TestCase):
         self.assertEqual((w, h), (640, 480))
         self.assertLess(time.perf_counter() - start, 1.0)   # a picture a second at the very least
 
+    def test_decode_fast_gives_the_same_picture(self):
+        for scale, size, left, right in ((1, (32, 16), (4, 8), (27, 8)), (2, (16, 8), (2, 4), (13, 4)),
+                                         (4, (8, 4), (1, 2), (6, 2))):
+            w, h, rgb = jpeg.decode_fast(RED_BLUE, scale)
+            self.assertEqual((w, h, len(rgb)), (*size, size[0] * size[1] * 3))
+            self.assertTrue(near(self.pixel(w, rgb, *left), (255, 0, 0)), scale)
+            self.assertTrue(near(self.pixel(w, rgb, *right), (0, 0, 255)), scale)
+        with self.assertRaises(jpeg.JpegError):
+            jpeg.decode_fast(b"\x89PNG....", 1)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows' own decoder")
+    def test_on_windows_a_camera_frame_decodes_without_holding_up_the_window(self):
+        # the Python decoder holds the lock every Python thread shares for about a
+        # third of a second a frame, and the window stutters; Windows' own takes ms
+        import time
+        frame = (Path(__file__).resolve().parents[1] / "tools" / "camera_frame.jpg").read_bytes()
+        jpeg.decode_fast(frame, 1)
+        start = time.perf_counter()
+        w, h, rgb = jpeg.decode_fast(frame, 1)
+        self.assertLess(time.perf_counter() - start, 0.05)
+        w2, h2, slow = jpeg.decode(frame, 1)
+        self.assertEqual((w, h), (w2, h2))
+        diff = sum(abs(a - b) for a, b in zip(rgb[::97], slow[::97])) / len(rgb[::97])
+        self.assertLess(diff, 4)   # the same picture, give or take rounding
+
     def test_quarter_size(self):
         w, h, rgb = jpeg.decode(RED_BLUE, 4)
         self.assertEqual((w, h), (8, 4))
