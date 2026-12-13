@@ -82,6 +82,9 @@ def build_parser() -> argparse.ArgumentParser:
     conv.add_argument("--keep-design", action="store_true",
                       help="with --process: still apply the designer's layer height, walls, infill, "
                            "supports and so on over your profile")
+    conv.add_argument("--keep-speeds", action="store_true",
+                      help="the designer's print speeds instead of the printer's profile's, "
+                           "no faster than the printer goes")
     conv.add_argument("--plates", type=_parse_plates, metavar="1,3-4",
                       help="convert only these plates, renumbered from 1 (default: all of them)")
     conv.add_argument("--split", action="store_true",
@@ -233,7 +236,7 @@ def _convert(args, target, lib) -> int:
                 report = convert(source, output, target, lib, dict(args.filament), merge=merge, plan=plan,
                                  colours=dict(args.colour), process=args.process,
                                  keep_design=args.keep_design, plates=plates, prices=dict(args.price),
-                                 pause_swaps=args.pause_swap)
+                                 pause_swaps=args.pause_swap, keep_speeds=args.keep_speeds)
             except ConversionError as exc:
                 failures += 1
                 _err(f"{source.name}: {exc}")

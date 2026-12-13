@@ -118,6 +118,23 @@ class WindowTests(unittest.TestCase):
             s = json.loads(z.read("Metadata/project_settings.config"))
         self.assertEqual((s["print_settings_id"], s["wall_loops"]), ("0.20mm Mine @T", "5"))
 
+    def test_the_designers_speeds_on_request_and_remembered(self):
+        app = self.app
+        app.printer.set(FOUR.label)
+        self.assertFalse(app.keep_speeds.get())   # off unless asked
+        app.keep_speeds.set(True)
+        saved = json.loads((self.tmp / "settings.json").read_text())
+        self.assertTrue(saved["keep_speeds"])
+        asked = []
+        real = self.gui.convert
+        self.gui.convert = lambda *a, **kw: asked.append(kw.get("keep_speeds")) or real(*a, **kw)
+        self.addCleanup(setattr, self.gui, "convert", real)
+        app.handle_files([self.six_colours()])
+        self.wait(self.panel_ready)
+        app.convert_plan()
+        self.wait(lambda: not app.busy and app.last_output is not None)
+        self.assertEqual(asked, [True])
+
     def test_licences_window(self):
         from plateshift import REPO_URL
         from plateshift.licence_texts import LICENCES

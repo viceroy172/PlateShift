@@ -702,6 +702,62 @@ class ConvertTests(unittest.TestCase):
         self.assertEqual(_plate_centre(2, 2, (0, 0, 100, 100)), (50, -70))
 
 
+class SpeedTests(unittest.TestCase):
+    """the designer's print speeds, when asked for, within what the printer can do"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.lib = ProfileLibrary(make_profiles(self.tmp / "profiles"), "Testvendor")
+
+    def convert(self, **kw):
+        # bambu studio 2.x: a value per nozzle type, here with the standard nozzle second
+        settings = bambu_settings(
+            print_extruder_variant=["Direct Drive High Flow", "Direct Drive Standard", "Bowden Standard",
+                                    "Bowden High Flow"],
+            outer_wall_speed=["500", "200", "50", "50"], inner_wall_speed=["600", "320", "100", "100"],
+            small_perimeter_speed=["50%"] * 4, travel_speed=["1000"] * 4, initial_layer_speed=["50"] * 4)
+        src = write_project(self.tmp / "in.3mf", settings, [[(128, 128)]])
+        out = self.tmp / "out.3mf"
+        report = convert(src, out, TARGET, self.lib, **kw)
+        return report, json.loads(read(out, "Metadata/project_settings.config"))
+
+    def limit(self, speed: str):
+        machine = self.tmp / "profiles" / "Testvendor" / "machine" / f"{MACHINE}.json"
+        data = json.loads(machine.read_text(encoding="utf-8"))
+        data["machine_max_speed_x"] = data["machine_max_speed_y"] = [speed, "100"]   # normal, then silent
+        machine.write_text(json.dumps(data), encoding="utf-8")
+        self.lib = ProfileLibrary(self.tmp / "profiles", "Testvendor")
+
+    def test_speeds_come_from_the_printers_profile_by_default(self):
+        _, s = self.convert()
+        self.assertEqual(s["outer_wall_speed"], "300")
+
+    def test_the_designers_speeds_when_asked(self):
+        report, s = self.convert(keep_speeds=True)
+        self.assertEqual(_first_of(s["outer_wall_speed"]), "200")    # the standard nozzle's
+        self.assertEqual(_first_of(s["inner_wall_speed"]), "320")
+        self.assertEqual(_first_of(s["small_perimeter_speed"]), "50%")
+        self.assertEqual(_first_of(s["initial_layer_speed"]), "50")
+        self.assertNotEqual(_first_of(s.get("travel_speed")), "1000")   # moving about is the printer's
+        self.assertIn("outer_wall_speed", report.kept)
+        self.assertFalse([w for w in report.warnings if "mm/s" in w], report.warnings)
+
+    def test_kept_speeds_stay_within_the_printers_top_speed(self):
+        self.limit("250")
+        report, s = self.convert(keep_speeds=True)
+        self.assertEqual(_first_of(s["outer_wall_speed"]), "200")
+        self.assertEqual(_first_of(s["inner_wall_speed"]), "250")
+        slowed = [w for w in report.warnings if "mm/s" in w]
+        self.assertEqual(len(slowed), 1, report.warnings)
+        self.assertIn("inner wall 320 mm/s", slowed[0])
+        self.assertIn("250 mm/s", slowed[0])
+
+
+def _first_of(value):
+    return value[0] if isinstance(value, list) else value
+
+
 class FilamentListTests(unittest.TestCase):
     def test_a_setting_one_preset_lacks_is_never_left_empty(self):
         # found by the k2 plus e2e run: "1,,1,1" made orca refuse the project

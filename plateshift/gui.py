@@ -265,10 +265,14 @@ class App:
         self.keeper = ttk.Checkbutton(top, variable=self.keep_design,
                                       text="Keep the designer's layer height, walls, infill, supports…")
         self.keeper.grid(row=3, column=1, sticky="w", padx=8, pady=(4, 0))
+        self.keep_speeds = tk.BooleanVar(value=bool(self.settings.get("keep_speeds", False)))
+        self.speed_keeper = ttk.Checkbutton(top, variable=self.keep_speeds,
+                                            text="Keep the designer's print speeds (no faster than the printer goes)")
+        self.speed_keeper.grid(row=4, column=1, sticky="w", padx=8, pady=(4, 0))
 
         self.check = tk.BooleanVar(value=bool(self.settings.get("test_slice", True)))
         self.checker = ttk.Checkbutton(top, variable=self.check)
-        self.checker.grid(row=4, column=1, sticky="w", padx=8, pady=(4, 0))
+        self.checker.grid(row=5, column=1, sticky="w", padx=8, pady=(4, 0))
         self.update_tester()
         self.update_processes()
         self.watcher = None
@@ -281,6 +285,7 @@ class App:
         self.open_choice.trace_add("write", lambda *_: hasattr(self, "checker") and self.update_tester())
         self.process_choice.trace_add("write", lambda *_: self.remember(process=True))
         self.keep_design.trace_add("write", lambda *_: self.remember())
+        self.keep_speeds.trace_add("write", lambda *_: self.remember())
         for var in (self.printer, self.check):
             var.trace_add("write", lambda *_: self.remember())
 
@@ -425,7 +430,7 @@ class App:
         target = self.target()
         self.settings.setdefault("printer_by_brand", {})[target.vendor] = target.label
         self.settings.update(printer=self.printer.get(), test_slice=self.check.get(),
-                             keep_design=self.keep_design.get())
+                             keep_design=self.keep_design.get(), keep_speeds=self.keep_speeds.get())
         save_settings(self.settings)
         self.update_open_button()
 
@@ -484,6 +489,7 @@ class App:
         self.opener.configure(state="disabled" if busy else "readonly")
         self.process_picker.configure(state="disabled" if busy else "readonly")
         self.update_keeper()
+        self.speed_keeper.configure(state=state)
         if self.tester:
             self.checker.configure(state=state)
         self.root.configure(cursor="watch" if busy else "")
@@ -2346,7 +2352,7 @@ class App:
         target = target or self.target()
         testing = self.check.get() and self.tester is not None
         process = self.chosen_process() if target.key == self.target().key else None
-        keep_design = self.keep_design.get()
+        keep_design, keep_speeds = self.keep_design.get(), self.keep_speeds.get()
         prices, currency = dict(self.prices), self.currency_symbol()
         self.run_files = list(files)
         self.set_busy(True)
@@ -2380,7 +2386,8 @@ class App:
                             report = convert(source, output, target, lib, overrides or {},
                                              merge=merge, plan=plan if len(files) == 1 else None,
                                              colours=colours, process=process, keep_design=keep_design,
-                                             plates=chosen, prices=prices, pause_swaps=pause_swaps)
+                                             plates=chosen, prices=prices, pause_swaps=pause_swaps,
+                                             keep_speeds=keep_speeds)
                         except Exception as exc:  # one bad file mustn't stop the rest
                             failed.append(source)
                             self.results.append({"name": source.name, "error": _explain(exc)})

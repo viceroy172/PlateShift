@@ -170,6 +170,18 @@ class ConvertCommandTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("one file per plate to keep", out)
 
+    def test_keep_speeds(self):
+        import json
+        import zipfile
+        src = write_project(self.tmp / "in.3mf", bambu_settings(outer_wall_speed="180"), [[(128, 128)]])
+        for flags, speed in (([], "300"), (["--keep-speeds"], "180")):
+            out = self.tmp / f"out{len(flags)}.3mf"
+            code, _, err = self.run_cli("convert", str(src), *flags, "-o", str(out))
+            self.assertEqual(code, 0, err)
+            with zipfile.ZipFile(out) as z:
+                s = json.loads(z.read("Metadata/project_settings.config"))
+            self.assertEqual(s["outer_wall_speed"], speed)
+
     def test_prices_go_into_the_project(self):
         import json
         import zipfile

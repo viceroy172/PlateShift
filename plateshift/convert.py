@@ -82,6 +82,16 @@ VALUE_NAMES = {
     ),
 }
 
+# the designer's print speeds, kept only when asked: they were chosen for another
+# printer. moving about (travel) and accelerations stay the printer's own
+KEEP_SPEEDS = (
+    "outer_wall_speed", "inner_wall_speed", "small_perimeter_speed", "sparse_infill_speed",
+    "internal_solid_infill_speed", "top_surface_speed", "gap_infill_speed", "support_speed",
+    "support_interface_speed", "bridge_speed", "internal_bridge_speed", "initial_layer_speed",
+    "initial_layer_infill_speed", "ironing_speed", "skirt_speed", "enable_overhang_speed",
+    "overhang_1_4_speed", "overhang_2_4_speed", "overhang_3_4_speed", "overhang_4_4_speed",
+)
+
 KEEP_IF_SAME_NOZZLE = (
     "line_width", "initial_layer_line_width", "outer_wall_line_width",
     "inner_wall_line_width", "top_surface_line_width", "sparse_infill_line_width",
@@ -982,6 +992,43 @@ def _temperature_clash(filaments: list[dict]) -> str | None:
     return None
 
 
+def _standard_nozzle(src: dict, value):
+    """bambu studio 2.x keeps a print setting per nozzle type (print_extruder_variant):
+    the standard nozzle's value, which is what other printers have"""
+    if not isinstance(value, list):
+        return value
+    variants = src.get("print_extruder_variant")
+    if isinstance(variants, list) and len(variants) == len(value) and STANDARD_VARIANT in variants:
+        return value[variants.index(STANDARD_VARIANT)]
+    return _first(value)
+
+
+def _top_speed(machine: dict) -> float:
+    """the printer's top speed in mm/s (normal mode, the slower axis), or 0 if not given"""
+    speeds = [_as_float(machine.get(k), 0.0) for k in ("machine_max_speed_x", "machine_max_speed_y")]
+    speeds = [v for v in speeds if v > 0]
+    return min(speeds) if speeds else 0.0
+
+
+def _within_top_speed(out: dict, machine: dict, report: "Report") -> None:
+    """kept speeds the printer can't reach come down to its top speed"""
+    top = _top_speed(machine)
+    if not top:
+        return
+    slowed = []
+    for key in KEEP_SPEEDS:
+        if key not in out or key == "enable_overhang_speed" or str(_first(out[key])).endswith("%"):
+            continue
+        speed = _as_float(out[key], 0.0)
+        if speed > top:
+            limit = f"{top:g}"
+            out[key] = [limit] * len(out[key]) if isinstance(out[key], list) else limit
+            slowed.append(f"{key.removesuffix('_speed').replace('_', ' ')} {speed:g} mm/s")
+    if slowed:
+        report.warnings.append(f"the designer's speeds go over this printer's top speed of {top:g} mm/s, "
+                               f"so these print at {top:g} mm/s: " + ", ".join(slowed))
+
+
 def _carry_over(src: dict, out: dict, process: dict, keep: list[str], merge: list[int]) -> list[str]:
     """copy the designer's choices over the target process; returns what differs from it"""
     changed = []
@@ -1141,7 +1188,7 @@ def _bed_type(default: str, current: str, filaments: list[dict]) -> str:
 def _rewrite_settings(src: dict, lib: ProfileLibrary, target: Target, overrides: dict[int, str],
                       plan: Plan, report: Report, colours: dict[int, str] | None = None,
                       process_name: str | None = None, keep_design: bool = False,
-                      mixes: list[Mix] | None = None) -> dict:
+                      mixes: list[Mix] | None = None, keep_speeds: bool = False) -> dict:
     if max(plan.merge) > target.toolheads or min(plan.merge) < 1:
         raise ConversionError(f"Toolheads must be between 1 and {target.toolheads}.")
     machine = lib.resolve("machine", target.machine)
@@ -1185,7 +1232,13 @@ def _rewrite_settings(src: dict, lib: ProfileLibrary, target: Target, overrides:
         keep = list(FILAMENT_INDEX_KEYS)
     else:
         keep = list(KEEP_PROCESS) + (list(KEEP_IF_SAME_NOZZLE) if same_nozzle else [])
-    report.kept = changed = _carry_over(src, out, process_settings, keep, plan.merge)
+    designer = src
+    if keep_speeds:
+        keep += [k for k in KEEP_SPEEDS if k not in keep]
+        designer = dict(src, **{k: _standard_nozzle(src, src[k]) for k in KEEP_SPEEDS if k in src})
+    report.kept = changed = _carry_over(designer, out, process_settings, keep, plan.merge)
+    if keep_speeds:
+        _within_top_speed(out, machine, report)
     report.process_values, report.carried = process_settings, list(keep)
 
     filament_settings = _filament_lists(out, src, chosen, reps)
@@ -2264,7 +2317,7 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
             plan: Plan | None = None, colours: dict[int, str] | None = None,
             process: str | None = None, keep_design: bool = False,
             plates: list[int] | None = None, prices: dict[str, float] | None = None,
-            pause_swaps: bool = False) -> Report:
+            pause_swaps: bool = False, keep_speeds: bool = False) -> Report:
     """write `output`, the project in `source` set up for `target`.
     merge: toolhead per source colour (default: the plan's). overrides: toolhead
     -> preset name. colours: toolhead -> #RRGGBB to show instead of the designer's.
@@ -2275,6 +2328,8 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
     prices: filament preset -> price per kg, put over the presets' own prices.
     pause_swaps: colours sharing a toolhead that never print at the same height get
     a pause between them to swap the spool, instead of printing in one filament.
+    keep_speeds: the designer's print speeds instead of the printer's profile's, no
+    faster than the printer goes.
     Every problem with the file comes back as a ConversionError."""
     source, output = Path(source), Path(output)
     if source.resolve() == output.resolve():
@@ -2300,7 +2355,7 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         together = keep if keep is not None else list(range(plate_count))
         numbers, job.mixes = plan_mixes(plan) if mix_slicer(target) else ({}, [])
         settings = _rewrite_settings(src, lib, target, overrides or {}, plan, job.report, colours,
-                                     process, keep_design, job.mixes)
+                                     process, keep_design, job.mixes, keep_speeds)
         _set_prices(settings, prices or {}, job.report)
         _check_diameters(src, settings, plan, job.report)
         old_box = _bed_box(src.get("printable_area"))
