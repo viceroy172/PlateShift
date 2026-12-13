@@ -12,13 +12,14 @@ import re
 import sys
 import shutil
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
 from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, dock, inputs, integration, loadsheet, notify, scratch, screen,
-               sendprint, typeahead)
+               sendprint, typeahead, updates)
 from .icon_data import ICONS
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
 from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, mix_slicer,
@@ -200,6 +201,12 @@ class App:
             root.configure(bg=self.bg)
         self.progress_style = _blue_progress(style)
         self.header(root)
+        # a newer PlateShift, shown only when checking for one is switched on in Options
+        self.update_note = tk.Label(root, fg="#0b5cad", cursor="hand2", font=ui_font(10, "underline"),
+                                    **({"bg": self.bg} if self.bg else {}))
+        self.update_page = updates.REPO_URL + "/releases/latest"
+        self.update_note.bind("<Button-1>", lambda e: webbrowser.open(self.update_page))
+        self.update_status = None   # the Options tab's line about it, while that's built
 
         # tabs: converting, and the printer's camera and screen while it's online
         self.tabs = ttk.Notebook(root)
@@ -278,6 +285,7 @@ class App:
         self.watcher = None
         if self.settings.get("watch_downloads"):
             root.after(1000, self.start_watching)
+        root.after(3000, self.check_for_updates)   # does nothing unless switched on
         if sys.platform == "darwin":
             root.createcommand("tkAboutDialog", self.about)  # the app menu's "About PlateShift"
 
@@ -1089,7 +1097,8 @@ class App:
         ttk.Label(box, wraplength=560, justify="left",
                   text="Converts 3MF projects from Bambu Studio, MakerWorld, PrusaSlicer, Printables and Creality "
                        "Cloud so they open ready to print on another printer. Everything happens on this computer; "
-                       "nothing is sent anywhere.").pack(
+                       + ("nothing is sent anywhere, except a daily check for a new version, switched on in Options."
+                          if self.settings.get("check_updates") else "nothing is sent anywhere.")).pack(
             anchor="w")
         link = tk.Label(box, text=REPO_URL, fg="#0b5cad", cursor="hand2", font=ui_font(10, "underline"),
                         **({"bg": self.bg} if self.bg else {}))
@@ -1245,8 +1254,66 @@ class App:
             self.settings["load_sheet"] = sheet.get()
             save_settings(self.settings)
         sheet.trace_add("write", sheet_changed)
+        ttk.Separator(box).pack(fill="x", pady=12)
+        ttk.Label(box, text="New versions", font=ui_font(10, "bold")).pack(anchor="w")
+        check = tk.BooleanVar(value=bool(self.settings.get("check_updates")))
+        ttk.Checkbutton(box, variable=check, text="Check once a day for a new version of PlateShift").pack(
+            anchor="w", pady=(4, 0))
+        ttk.Label(box, foreground=MUTED, wraplength=440, justify="left",
+                  text="Off unless you switch it on. When it's on, PlateShift asks GitHub for the number of the "
+                       "newest PlateShift release, and nothing else. It never downloads or installs anything: "
+                       "a new version is shown at the top of the window, with a link to it.").pack(
+            anchor="w", pady=(2, 0))
+        row = ttk.Frame(box)
+        row.pack(anchor="w", pady=(4, 0))
+        ttk.Button(row, text="Check now", command=lambda: self.check_for_updates(now=True)).pack(side="left")
+        self.update_status = ttk.Label(row, foreground=MUTED)
+        self.update_status.pack(side="left", padx=(8, 0))
+
+        def check_changed(*_):
+            self.settings["check_updates"] = check.get()
+            save_settings(self.settings)
+            self.check_for_updates()
+        check.trace_add("write", check_changed)
         self.options_vars = {"watch": watch, "sheet": sheet, "camera": cam, "address": address,
-                             "notify": told}  # for tests
+                             "notify": told, "updates": check, "update_status": self.update_status,
+                             "check_now": lambda: self.check_for_updates(now=True)}  # for tests
+
+    # --- a new version ---------------------------------------------------------
+
+    def check_for_updates(self, now: bool = False):
+        """ask GitHub for the newest release, in the background: once a day when switched
+        on, or now when asked from Options. nothing is sent while it's off"""
+        if not now:
+            # looked at again every hour, for a window left open for days; it only asks
+            # once a day has passed
+            if getattr(self, "update_job", None):
+                self.root.after_cancel(self.update_job)
+            self.update_job = self.root.after(3600 * 1000, self.check_for_updates)
+        if not (now or updates.due(self.settings)):
+            return
+        if self.update_status is not None and self.update_status.winfo_exists():
+            self.update_status.configure(text="Asking GitHub…")
+        self.settings["update_checked"] = time.time()
+        save_settings(self.settings)
+
+        def work():
+            found = updates.latest()
+            self.later(lambda: self.update_answer(found))
+        threading.Thread(target=work, daemon=True).start()
+
+    def update_answer(self, found):
+        if found and updates.newer(found[0]):
+            version, self.update_page = found
+            self.update_note.configure(text=f"PlateShift {version} is out: see what's new and download it")
+            if not self.update_note.winfo_manager():
+                self.update_note.pack(anchor="w", padx=12, before=self.tabs)
+            text = f"PlateShift {version} is out (you have {__version__})."
+        else:
+            text = (f"You have the newest PlateShift, {__version__}." if found
+                    else "GitHub didn't answer; it'll ask again later.")
+        if self.update_status is not None and self.update_status.winfo_exists():
+            self.update_status.configure(text=text)
 
     def start_watching(self, folder: Path | None = None):
         self.watcher = integration.DownloadWatcher(folder or integration.downloads_folder(),

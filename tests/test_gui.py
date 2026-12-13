@@ -52,6 +52,12 @@ class WindowTests(unittest.TestCase):
         real_sweep = gui.scratch.sweep
         gui.scratch.sweep = lambda *a, **k: 0
         self.addCleanup(setattr, gui.scratch, "sweep", real_sweep)
+        # and never asks github for a new version in a test: it records being asked instead
+        self.asked_for_updates = []
+        real_latest = gui.updates.latest
+        gui.updates.latest = lambda *a, **k: self.asked_for_updates.append(1) or self.latest_release
+        self.latest_release = None
+        self.addCleanup(setattr, gui.updates, "latest", real_latest)
         gui.TARGETS = [FOUR, ONE, CREALITY]
         gui._settings_file = lambda: self.tmp / "settings.json"
         gui.find_slicers = lambda: []
@@ -134,6 +140,58 @@ class WindowTests(unittest.TestCase):
         app.convert_plan()
         self.wait(lambda: not app.busy and app.last_output is not None)
         self.assertEqual(asked, [True])
+
+    def test_never_asks_about_updates_unless_switched_on(self):
+        end = time.time() + 1.0
+        while time.time() < end:
+            self.root.update()
+            time.sleep(0.02)
+        self.assertEqual(self.asked_for_updates, [])
+        self.assertFalse(self.app.update_note.winfo_manager())
+
+    def test_a_new_version_is_shown_when_checking_is_on(self):
+        app = self.app
+        self.latest_release = ("99.0.0", "https://github.com/viceroy172/PlateShift/releases/tag/v99.0.0")
+        app.settings["check_updates"] = True
+        app.check_for_updates()
+        self.wait(lambda: app.update_note.winfo_manager())
+        self.assertIn("99.0.0", str(app.update_note.cget("text")))
+        saved = json.loads((self.tmp / "settings.json").read_text())
+        self.assertGreater(saved["update_checked"], 0)
+        opened = []
+        real_open = self.gui.webbrowser.open
+        self.gui.webbrowser.open = opened.append
+        self.addCleanup(setattr, self.gui.webbrowser, "open", real_open)
+        app.update_note.event_generate("<Button-1>")
+        self.assertEqual(opened, ["https://github.com/viceroy172/PlateShift/releases/tag/v99.0.0"])
+        # asked again within the day: not sent
+        before = len(self.asked_for_updates)
+        app.check_for_updates()
+        self.root.update()
+        self.assertEqual(len(self.asked_for_updates), before)
+
+    def test_no_note_when_this_is_the_newest(self):
+        app = self.app
+        self.latest_release = (self.gui.__version__, "https://github.com/viceroy172/PlateShift/releases/latest")
+        app.settings["check_updates"] = True
+        app.check_for_updates()
+        self.wait(lambda: self.asked_for_updates)
+        for _ in range(10):
+            self.root.update()
+        self.assertFalse(app.update_note.winfo_manager())
+
+    def test_update_check_switch_and_check_now_in_options(self):
+        app = self.app
+        app.show_tab("options")
+        self.assertFalse(app.options_vars["updates"].get())   # off unless asked
+        app.options_vars["updates"].set(True)
+        saved = json.loads((self.tmp / "settings.json").read_text())
+        self.assertTrue(saved["check_updates"])
+        self.latest_release = ("99.0.0", "https://github.com/viceroy172/PlateShift/releases/tag/v99.0.0")
+        app.settings["update_checked"] = time.time()   # checked a moment ago
+        app.options_vars["check_now"]()                # asks anyway
+        self.wait(lambda: app.update_note.winfo_manager())
+        self.assertIn("99.0.0", str(app.options_vars["update_status"].cget("text")))
 
     def test_licences_window(self):
         from plateshift import REPO_URL
