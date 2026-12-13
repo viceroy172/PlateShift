@@ -243,6 +243,8 @@ def _convert(args, target, lib) -> int:
                 _err(f"{source.name}: unexpected problem ({type(exc).__name__}: {exc}). Please report this.")
                 break
             print("\n".join(report.lines()))
+            if any("one file per plate to keep every colour" in w for w in report.warnings):
+                print("  (one file per plate: add --split)")
             if args.changes:
                 print("\n".join(f"  {line}" for line in changes.lines(report.changes)))
             else:

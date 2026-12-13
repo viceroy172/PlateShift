@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from make_project import bambu_settings, write_project  # noqa: E402
-from test_convert import TARGET, make_profiles  # noqa: E402
+from test_convert import TARGET, LayoutTests, make_profiles  # noqa: E402
 
 from plateshift import __main__ as entry  # noqa: E402
 from plateshift import cli  # noqa: E402
@@ -157,6 +157,18 @@ class ConvertCommandTests(unittest.TestCase):
         code, out, _ = self.run_cli("convert", str(src), "--split", "--plates", "2", "-o", str(self.tmp))
         self.assertEqual(code, 0)
         self.assertTrue((self.tmp / "three - T - plate 2 (2).3mf").exists())  # never replaced
+
+    def test_merging_that_split_would_avoid_names_split(self):
+        layout = LayoutTests()
+        layout.tmp = self.tmp
+        src = layout._plate_per_colour()   # six colours, a plate each, four toolheads
+        code, out, _ = self.run_cli("convert", str(src), "-o", str(self.tmp / "out.3mf"))
+        self.assertEqual(code, 0)
+        self.assertIn("one file per plate to keep every colour", out)
+        self.assertIn("--split", out)
+        code, out, _ = self.run_cli("convert", str(src), "--split", "-o", str(self.tmp))
+        self.assertEqual(code, 0)
+        self.assertNotIn("one file per plate to keep", out)
 
     def test_prices_go_into_the_project(self):
         import json

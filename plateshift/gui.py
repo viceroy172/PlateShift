@@ -22,8 +22,8 @@ from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd
 from .icon_data import ICONS
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
 from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, mix_slicer,
-                      needed, plate_names, plan_for_plates, plate_output, plate_previews, process_choices, suggest, swap_layout,
-                      unique_output)
+                      needed, plate_names, plan_for_plates, plate_output, plate_previews, process_choices,
+                      split_keeps_colours, suggest, swap_layout, unique_output)
 from .printers import TARGETS
 from .profiles import ProfileLibrary, locate, user_preset_dirs
 from .slicers import CAN_TEST, Slicer, find_slicers, open_in, test_slicer
@@ -635,6 +635,7 @@ class App:
     def finish_plan(self, source: Path, target, plan):
         self.pause_swap = tk.BooleanVar(value=False)
         self.swap_frame = ttk.Frame(self.plan_frame)
+        self.split_offer = None
         self.swap_frame.pack(fill="x")
         self.check_swaps(source, target, plan)
 
@@ -657,12 +658,34 @@ class App:
         if used <= target.toolheads:
             return
 
+        plates = len(getattr(self, "plate_vars", []))
+
         def work():
             layout = swap_layout(source, target, plan)
             if layout:
                 self.later(lambda: self.offer_swaps(plan, layout, used))
+            if plates > 1 and split_keeps_colours(source, target, plan):
+                self.later(lambda: self.offer_split(plan))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def offer_split(self, plan):
+        """every plate fits the printer on its own: a file per plate keeps every colour"""
+        if getattr(self, "whole_plan", None) is not plan or not self.swap_frame.winfo_exists():
+            return  # another file or printer since
+        target = self.plan_target
+        self.split_offer_text = (f"Every plate prints {target.toolheads} colours or fewer on its own, "
+                                 "so one file per plate keeps every colour instead of merging them.")
+        row = ttk.Frame(self.swap_frame)
+        row.pack(anchor="w", fill="x", pady=(6, 0))
+
+        def use():
+            self.split_plates.set(True)
+            self.split_offer.configure(state="disabled", text="One file per plate ✓")
+        self.split_offer = ttk.Button(row, text="Use one file per plate", command=use)
+        self.split_offer.pack(side="left")
+        ttk.Label(row, text=self.split_offer_text, foreground=MUTED, wraplength=600, justify="left"
+                  ).pack(side="left", padx=(8, 0))
 
     def offer_swaps(self, plan, layout: list[int], used: int):
         if getattr(self, "whole_plan", None) is not plan or not self.swap_frame.winfo_exists():

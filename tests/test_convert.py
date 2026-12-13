@@ -18,7 +18,7 @@ from plateshift import paint  # noqa: E402
 from plateshift.convert import (ConversionError, _clear_prime_towers, _depth_for_height,  # noqa: E402
                                 _drop_gcode_rels, _filament_lists, _overlaps, _plate_centre, _plate_columns,
                                 _tower_parks, _tower_size, analyse, choose_filament, process_choices,
-                                convert, lead_colour, swap_layout, tower_needs, unique_output)
+                                convert, lead_colour, split_keeps_colours, swap_layout, tower_needs, unique_output)
 from plateshift.heights import Span  # noqa: E402
 from plateshift.printers import BY_KEY, Target  # noqa: E402
 from plateshift.profiles import ProfileLibrary, locate  # noqa: E402
@@ -941,6 +941,60 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual([(s.slot, s.colour, s.sources) for s in report.slots], [(1, "#FFFF00", [5])])
         s = json.loads(read(self.tmp / "out.3mf", "Metadata/project_settings.config"))
         self.assertEqual(s["filament_colour"], ["#FFFF00"])
+
+    def test_too_big_for_the_bed_says_what_scale_fits(self):
+        # a 300 mm cube on a 256 x 256 bed that takes 250 mm: the height decides, 249 / 300
+        src = write_project(self.tmp / "in.3mf", bambu_settings(), [[(128, 128)]], size=300)
+        report = convert(src, self.tmp / "out.3mf", TARGET, self.lib)
+        too_big = [w for w in report.warnings if "scale it to" in w]
+        self.assertEqual(len(too_big), 1, report.warnings)
+        self.assertIn("scale it to 83% to fit", too_big[0])
+
+    def test_too_tall_alone_says_what_scale_fits(self):
+        src = write_project(self.tmp / "in.3mf", bambu_settings(), [[(128, 128)]], size=200)
+        model = read(src, "3D/3dmodel.model").replace('transform="1 0 0 0 1 0 0 0 1 ', 'transform="1 0 0 0 1 0 0 0 1.3 ')
+        _replace_entry(src, "3D/3dmodel.model", model.encode())
+        report = convert(src, self.tmp / "out.3mf", TARGET, self.lib)
+        # 260 mm tall: 249 / 260
+        self.assertTrue([w for w in report.warnings if "260 mm tall" in w and "scale it to 95% to fit" in w],
+                        report.warnings)
+
+    def test_an_object_that_fits_but_hangs_off_gets_no_scale(self):
+        src = write_project(self.tmp / "in.3mf", bambu_settings(bed=350), [[(5, 100), (320, 100)]], size=20)
+        report = convert(src, self.tmp / "out.3mf", TARGET, self.lib)
+        self.assertFalse([w for w in report.warnings if "scale" in w], report.warnings)
+
+    def test_merging_colours_that_a_file_per_plate_would_keep_says_so(self):
+        src = self._plate_per_colour()
+        report = convert(src, self.tmp / "all.3mf", TARGET, self.lib)
+        hint = [w for w in report.warnings if "one file per plate" in w.lower()]
+        self.assertEqual(len(hint), 1, report.warnings)
+        self.assertIn("every plate prints 4 colours or fewer", hint[0])
+        self.assertTrue(split_keeps_colours(src, TARGET, analyse(src, TARGET, self.lib)))
+        # some plates ticked, still too many together: the same
+        two = convert(src, self.tmp / "two.3mf", TARGET, self.lib, plates=[1, 2, 3, 4, 5])
+        self.assertTrue([w for w in two.warnings if "one file per plate" in w.lower()], two.warnings)
+        # one plate on its own already has its own colours: nothing to say
+        one = convert(src, self.tmp / "one.3mf", TARGET, self.lib, plates=[5])
+        self.assertFalse([w for w in one.warnings if "one file per plate" in w.lower()], one.warnings)
+        # nor when the colours were matched up by hand
+        by_hand = convert(src, self.tmp / "hand.3mf", TARGET, self.lib, merge=[1, 2, 3, 4, 4, 4])
+        self.assertFalse([w for w in by_hand.warnings if "one file per plate" in w.lower()], by_hand.warnings)
+
+    def test_no_file_per_plate_hint_when_a_plate_alone_has_too_many_colours(self):
+        colours = ["#000000", "#FF0000", "#00FF00", "#0000FF", "#FFFF00", "#FF00FF"]
+        settings = bambu_settings(filament_settings_id=["Generic PLA @BBL X1C"] * 6,
+                                  filament_type=["PLA"] * 6, filament_colour=colours,
+                                  nozzle_temperature=["220"] * 6)
+        # five colours on plate 1, one on plate 2
+        src = write_project(self.tmp / "in.3mf", settings,
+                            [[(30 + 40 * i, 128) for i in range(5)], [(128, 128)]])
+        model_settings = re.sub(r'(<object id="(\d+)"><metadata key="extruder" value=")\d+',
+                                lambda m: m.group(1) + m.group(2), read(src, "Metadata/model_settings.config"))
+        _replace_entry(src, "Metadata/model_settings.config", model_settings.encode())
+        report = convert(src, self.tmp / "out.3mf", TARGET, self.lib)
+        self.assertFalse([w for w in report.warnings if "one file per plate" in w.lower()], report.warnings)
+        self.assertFalse(split_keeps_colours(src, TARGET, analyse(src, TARGET, self.lib)))
 
     def test_all_plates_or_a_hand_made_layout_keep_the_whole_projects_colours(self):
         src = self._plate_per_colour()

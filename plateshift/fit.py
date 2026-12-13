@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from itertools import product
 
@@ -183,20 +184,45 @@ def footprints(model_files: dict[str, str], main_path: str, plate_of: dict, plat
 
 def check(model_files: dict[str, str], main_path: str, plate_of: dict, plate_centre,
           box, height: float, names: dict[str, str]) -> list[str]:
-    """model_files: path -> xml. plate_centre(index) -> (x, y) of that plate's middle."""
+    """model_files: path -> xml. plate_centre(index) -> (x, y) of that plate's middle.
+    an object too big for the printer also gets the scale that would fit it"""
     warnings = []
-    half_w, half_d = (box[2] - box[0]) / 2, (box[3] - box[1]) / 2
-    for oid, plate, _, pts in _items(model_files, main_path, plate_of):
+    width, depth = box[2] - box[0], box[3] - box[1]
+    half_w, half_d = width / 2, depth / 2
+    objects = _parse_all(model_files)
+    for oid, plate, matrix, pts in _items(model_files, main_path, plate_of, objects):
         cx, cy = plate_centre(plate)
         xs, ys, zs = zip(*pts)
         over = max(cx - half_w - min(xs), max(xs) - cx - half_w,
                    cy - half_d - min(ys), max(ys) - cy - half_d)
         name = names.get(oid, f"object {oid}")
+        before = len(warnings)
         if over > 0.5:
             warnings.append(f"{name} sticks out of plate {plate + 1} by about {over:.0f} mm")
-        if height and max(zs) - min(zs) > height + 0.5:
-            warnings.append(f"{name} is {max(zs) - min(zs):.0f} mm tall, the printer takes {height:.0f} mm")
+        tall = max(zs) - min(zs)
+        if height and tall > height + 0.5:
+            warnings.append(f"{name} is {tall:.0f} mm tall, the printer takes {height:.0f} mm")
+        if len(warnings) > before:
+            flat = _outline(objects, (main_path, oid), matrix) or [p[:2] for p in pts]
+            scale = fitting_scale(max(x for x, _ in flat) - min(x for x, _ in flat),
+                                  max(y for _, y in flat) - min(y for _, y in flat), tall, width, depth, height)
+            if scale is not None:
+                warnings[-1] += f"; scale it to {scale}% to fit"
     return warnings
+
+
+def fitting_scale(w: float, d: float, h: float, bed_w: float, bed_d: float, bed_h: float,
+                  room: float = 1.0) -> int | None:
+    """the whole percent an object w x d x h needs scaling to, to fit the printer with
+    `room` mm to spare; None when it fits as it is (and only hangs off where it's put)"""
+    limits = [(bed_w - room) / w if w > bed_w else None, (bed_d - room) / d if d > bed_d else None,
+              (bed_h - room) / h if bed_h and h > bed_h else None]
+    ratios = [r for r in limits if r is not None]
+    if not ratios:
+        return None
+    smallest = min((bed_w - room) / w if w else 1, (bed_d - room) / d if d else 1,
+                   (bed_h - room) / h if bed_h and h else 1)
+    return max(1, math.floor(smallest * 100))
 
 
 def plate_shifts(model_files: dict[str, str], main_path: str, plate_of: dict, plate_centre,

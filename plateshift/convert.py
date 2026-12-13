@@ -827,17 +827,23 @@ def _swap_merge(zin: zipfile.ZipFile, settings: dict, filaments: list[SourceFila
             for f in filaments]
 
 
-def _plate_colours(zin: zipfile.ZipFile, settings: dict, keep: list[int]) -> set[int]:
-    """the filaments printed on the kept plates (0-based)"""
+def _plate_spans(zin: zipfile.ZipFile, settings: dict) -> dict:
+    """plate (0-based) -> what each filament prints on it"""
     names = zin.namelist()
     if MAIN_MODEL not in names:
-        return set()
+        return {}
     model_settings = zin.read(MODEL_SETTINGS).decode("utf-8", "replace") if MODEL_SETTINGS in names else None
     models = _read_models(zin)
     events = heights.layer_events(zin.read(CUSTOM_GCODE).decode("utf-8", "replace")
                                   if CUSTOM_GCODE in names else None)
     plate_of, _ = _plate_of_instances(model_settings)
-    found = _spans(models, model_settings, plate_of, events, settings)
+    return _spans(models, model_settings, plate_of, events, settings)
+
+
+def _plate_colours(zin: zipfile.ZipFile, settings: dict, keep: list[int], found: dict | None = None) -> set[int]:
+    """the filaments printed on the kept plates (0-based)"""
+    if found is None:
+        found = _plate_spans(zin, settings)
     on = set()
     for plate in keep:
         on |= set(found.get(plate, {}))
@@ -875,6 +881,42 @@ def _plan_for_plates(plan: Plan, zin: zipfile.ZipFile, settings: dict, plates: l
     new = Plan(filaments, auto_merge(filaments, toolheads), {}, plan.candidates)
     fill_presets(new)
     return new
+
+
+def _split_would_keep(plan: Plan, zin: zipfile.ZipFile, settings: dict, keep: list[int], toolheads: int) -> bool:
+    """converting the plates `keep` (0-based) together merges colours, but none of them
+    prints more colours than there are toolheads, so a file per plate keeps them all.
+    only for toolheads matched automatically: a layout chosen by hand is the user's"""
+    if len(keep) < 2 or len(needed(plan.filaments)) <= toolheads:
+        return False
+    if plan.merge != auto_merge(plan.filaments, toolheads):
+        return False
+    found = _plate_spans(zin, settings)
+    printed = 0
+    for plate in keep:
+        on = _plate_colours(zin, settings, [plate], found)
+        if not on:
+            continue   # an empty plate
+        alone = needed([dataclasses.replace(f, used=f.used and f.index in on) for f in plan.filaments])
+        if len(alone) > toolheads:
+            return False
+        printed += 1
+    return printed > 1
+
+
+def split_keeps_colours(source: Path, target: Target, plan: Plan) -> bool:
+    """whether one file per plate would keep every colour that converting the whole
+    project merges. slower than analyse() on big models. never raises"""
+    try:
+        with _open(Path(source)) as zin:
+            names = zin.namelist()
+            model_settings = (zin.read(MODEL_SETTINGS).decode("utf-8", "replace")
+                              if MODEL_SETTINGS in names else None)
+            count = _plate_of_instances(model_settings)[1]
+            return _split_would_keep(plan, zin, _read_project(zin, Path(source).name), list(range(count)),
+                                     target.toolheads)
+    except Exception:
+        return False
 
 
 def plan_for_plates(source: Path, target: Target, plan: Plan, plates: list[int] | None) -> Plan:
@@ -2255,6 +2297,7 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         job.report.warnings.extend(getattr(zin, "plateshift_notes", []))
         plate_of, plate_count = _plate_of_instances(job.model_settings)
         keep = _kept_plates(plates, plate_count)
+        together = keep if keep is not None else list(range(plate_count))
         numbers, job.mixes = plan_mixes(plan) if mix_slicer(target) else ({}, [])
         settings = _rewrite_settings(src, lib, target, overrides or {}, plan, job.report, colours,
                                      process, keep_design, job.mixes)
@@ -2267,6 +2310,14 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
             _pick_plates(settings, keep)
         job.report.plates_out = plate_count
         found = job.plan_pauses(plan, settings, plate_of) if pause_swaps else []
+        try:
+            if not found and _split_would_keep(plan, zin, src, together, target.toolheads):
+                word = target.slot_word.lower()
+                job.report.warnings.append(
+                    f"colours were merged to fit {target.toolheads} {word}s, but every plate prints "
+                    f"{target.toolheads} colours or fewer on its own: convert one file per plate to keep every colour")
+        except (ValueError, KeyError, IndexError, ET.ParseError):
+            pass   # only a hint
         if target.toolheads == 1 and len(plan.filaments) > 1 and not found and not job.report.loads:
             job.report.warnings.append("all colours print in one filament on this printer")
         job.recolour(plan, numbers)

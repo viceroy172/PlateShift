@@ -402,6 +402,28 @@ class WindowTests(unittest.TestCase):
                 z.writestr(n, data)
         return src
 
+    def test_offers_one_file_per_plate_when_that_keeps_every_colour(self):
+        app = self.app
+        app.printer.set(FOUR.label)
+        app.handle_files([self.plate_per_colour()])
+        self.wait(lambda: self.panel_ready() and app.plan_target.toolheads == 4)
+        self.wait(lambda: getattr(app, "split_offer", None) is not None)
+        self.assertIn("one file per plate", app.split_offer_text.lower())
+        self.assertFalse(app.split_plates.get())
+        app.split_offer.invoke()
+        self.assertTrue(app.split_plates.get())
+
+    def test_no_file_per_plate_offer_when_every_colour_fits(self):
+        app = self.app
+        app.printer.set(FOUR.label)
+        app.handle_files([self.three_plates()])
+        self.wait(lambda: self.panel_ready() and app.plan_target.toolheads == 4)
+        end = time.time() + 1.5
+        while time.time() < end:
+            self.root.update()
+            time.sleep(0.02)
+        self.assertIsNone(getattr(app, "split_offer", None))
+
     def test_colours_follow_the_ticked_plates(self):
         app = self.app
         app.printer.set(FOUR.label)
