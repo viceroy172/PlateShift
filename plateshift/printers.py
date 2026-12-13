@@ -131,6 +131,14 @@ TARGETS = [
     # snapmaker U1: four toolheads that swap in; profiles from orcaslicer
     Target("u1", "Snapmaker U1", "Snapmaker", "Snapmaker U1 (0.4 nozzle)",
            "0.20 Standard @Snapmaker U1 (0.4 nozzle)", 4, "U1", slicers=("OrcaSlicer",)),
+
+    # one nozzle; elegoo's CANVAS feeds it four filaments. the same profile does both
+    Target("cc", "Elegoo Centauri Carbon (single colour)", "Elegoo", "Elegoo Centauri Carbon 0.4 nozzle",
+           "0.20mm Standard @Elegoo CC 0.4 nozzle", 1, "CC", slicers=("OrcaSlicer",)),
+    Target("cccanvas", "Elegoo Centauri Carbon + CANVAS", "Elegoo", "Elegoo Centauri Carbon 0.4 nozzle",
+           "0.20mm Standard @Elegoo CC 0.4 nozzle", 4, "CC CANVAS", slicers=("OrcaSlicer",),
+           note="One nozzle fed by the CANVAS: colours sharing a slot print in that slot's filament.",
+           slot="Slot"),
 ]
 
 BY_KEY = {t.key: t for t in TARGETS}
@@ -147,6 +155,7 @@ HEAT_LIMITS: dict[str, tuple[int, int]] = {
     "k2": (300, 100), "k2plus": (350, 120), "k2pro": (300, 110), "k2se": (300, 100),
     "sparkxi7": (300, 100), "sparkxi8": (300, 100),
     "u1": (300, 100),
+    "cc": (320, 110), "cccanvas": (320, 110),
 }
 
 

@@ -976,6 +976,26 @@ class InstalledProfilesTest(unittest.TestCase):
         self.assertIn("C5", report.process)
 
 
+    def test_centauri_carbon_with_canvas(self):
+        # OrcaSlicer 2.5's own Elegoo profiles
+        try:
+            target, root = locate(BY_KEY["cccanvas"])
+        except FileNotFoundError:
+            self.skipTest("no Elegoo profiles here")
+        lib = ProfileLibrary(root, "Elegoo")
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        src = write_project(tmp / "in.3mf", bambu_settings(), [[(128, 128)]])
+        report = convert(src, tmp / "out.3mf", target, lib)
+        s = json.loads(read(tmp / "out.3mf", "Metadata/project_settings.config"))
+        self.assertEqual(s["printer_settings_id"], "Elegoo Centauri Carbon 0.4 nozzle")
+        self.assertEqual(len(s["filament_settings_id"]), 4)
+        # elegoo's own presets: its brand ones for this printer (@ECC) or its generic ones
+        self.assertTrue(all("@ECC" in n or "@Elegoo" in n for n in s["filament_settings_id"]),
+                        s["filament_settings_id"])
+        self.assertIn("Elegoo CC", report.process)
+
+
 class ChooseFilamentTests(unittest.TestCase):
     PRESETS = [{"name": f"Flashforge {n} @FF AD5X", "filament_type": ["PLA"], "_explicit": True}
                for n in ("PLA Basic", "PLA LW", "PLA Silk", "PLA Matte")]

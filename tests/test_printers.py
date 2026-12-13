@@ -38,6 +38,17 @@ class PrinterListTests(unittest.TestCase):
         # a printer whose maker's figures aren't known has no limit
         self.assertEqual(heat_limits(BY_KEY["a5"]), (0, 0))
 
+    def test_elegoo_centauri_carbon_alone_and_with_canvas(self):
+        alone, canvas = BY_KEY["cc"], BY_KEY["cccanvas"]
+        self.assertEqual((alone.vendor, alone.machine), ("Elegoo", "Elegoo Centauri Carbon 0.4 nozzle"))
+        self.assertEqual(canvas.machine, alone.machine)
+        self.assertEqual((alone.toolheads, canvas.toolheads, canvas.slot_word), (1, 4, "Slot"))
+        self.assertIn("single colour", alone.label)
+        self.assertIn("CANVAS", canvas.label)
+        self.assertEqual(alone.slicers, ("OrcaSlicer",))
+        self.assertEqual(heat_limits(alone), (320, 110))
+        self.assertEqual(heat_limits(canvas), (320, 110))
+
     def test_one_nozzle_colour_printers_say_slot(self):
         for key in ("ad5x", "k1cfs", "k1maxcfs", "k1max2025cfs", "k2plus", "sparkxi7", "sparkxi8"):
             self.assertEqual(BY_KEY[key].slot_word, "Slot", key)
