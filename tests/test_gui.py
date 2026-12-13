@@ -827,6 +827,30 @@ class WindowTests(unittest.TestCase):
         # a window already taller than needed isn't shrunk
         self.assertEqual(grow(1000, 40, 700, 600, 1400), (1000, 40))
 
+    def test_window_on_a_screen_left_of_the_main_one(self):
+        # there the window's x is negative: Tk writes its place as +-1500+100
+        root = self.root
+        root.geometry("820x300+-1500+100")
+        root.update_idletasks()
+        self.app.fit_window()   # grows it to fit, where it is
+        root.update_idletasks()
+        match = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", root.geometry())
+        self.assertIsNotNone(match, root.geometry())
+        self.assertGreater(int(match.group(2)), 300)
+        self.assertEqual(int(match.group(3)), -1500)
+
+    def test_a_failing_call_from_a_worker_doesnt_stop_the_rest(self):
+        # camera frames and the printer's screen all come through this queue
+        app, ran, reported = self.app, [], []
+        self.root.report_callback_exception = lambda *exc: reported.append(exc[1])
+        app.later(lambda: 1 / 0)
+        app.later(lambda: ran.append(1))
+        app.drain()
+        app.later(lambda: ran.append(2))
+        self.wait(lambda: ran == [1, 2])
+        self.assertEqual(len(reported), 1)
+        self.assertIsInstance(reported[0], ZeroDivisionError)
+
     def test_window_grows_when_the_printer_screen_appears(self):
         app = self.app
         calls = []

@@ -358,12 +358,17 @@ class App:
         self._calls.put(fn)
 
     def drain(self):
+        """run what the workers queued; one that fails mustn't stop the rest, or the
+        camera and the printer's screen would freeze for good"""
         while True:
             try:
                 fn = self._calls.get_nowait()
             except queue.Empty:
                 break
-            fn()
+            try:
+                fn()
+            except Exception:
+                self.root.report_callback_exception(*sys.exc_info())
         self.root.after(40, self.drain)
 
     # --- settings and small helpers -------------------------------------
@@ -1808,14 +1813,16 @@ class App:
         root.minsize(min_width, min_height)
         if root.state() != "normal":
             return   # maximised or full screen: the user's choice
-        match = re.match(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", root.geometry())
+        # on a screen left of or above the main one Tk gives +-1500+100: the + is only a
+        # separator, and a place written back as -1500 would count from the right edge
+        match = re.match(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", root.geometry())
         if not match:
             return
         width, height, x, top = (int(match.group(i)) for i in range(1, 5))
         new_height, new_top = self.grown(height, top, height, min_height, root.winfo_screenheight())
         new_width = max(width, min_width)
         if (new_width, new_height, new_top) != (width, height, top):
-            root.geometry(f"{new_width}x{new_height}{x:+d}{new_top:+d}")
+            root.geometry(f"{new_width}x{new_height}+{x}+{new_top}")
 
     def camera_app(self, target, host):
         """a K1's camera: the browser's app window, docked in the panel on Windows,
