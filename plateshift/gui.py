@@ -1613,7 +1613,7 @@ class App:
 
             def ended(reason):
                 self.later(lambda: box and self.cam_stream is box[0] and self.camera_lost(reason))
-            stream = camera.MjpegStream(host, frame, ended, scale=1)
+            stream = camera.MjpegStream(host, frame, ended, scale=1, max_fps=camera.frame_rate())
             box.append(stream)
             self.cam_stream = stream.start()
         else:

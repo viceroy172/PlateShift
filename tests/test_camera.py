@@ -24,6 +24,16 @@ class CameraTests(unittest.TestCase):
         self.assertIsNone(camera.kind_for(BY_KEY["g4"]))
         self.assertIsNone(camera.kind_for(BY_KEY["u1"]))
 
+    def test_frame_rate_follows_the_decoder(self):
+        # Windows' own decoder keeps up with 10 frames a second; Python's manages about 3
+        self.assertEqual(camera.frame_rate(), 10.0 if sys.platform == "win32" else 3.0)
+        saved = camera.jpeg.fast_available
+        try:
+            camera.jpeg.fast_available = lambda: False
+            self.assertEqual(camera.frame_rate(), 3.0)
+        finally:
+            camera.jpeg.fast_available = saved
+
     def test_names_leave_out_notes(self):
         self.assertEqual(camera.name(BY_KEY["k1max"]), "Creality K1 Max")
         self.assertEqual(camera.name(BY_KEY["c5p"]), "Flashforge Creator 5 Pro")

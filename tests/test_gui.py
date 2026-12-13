@@ -583,7 +583,7 @@ class WindowTests(unittest.TestCase):
         class FakeStream:
             def __init__(self, host, on_frame, on_end, **kw):
                 self.host, self.on_frame, self.on_end, self.running = host, on_frame, on_end, False
-                self.scale = kw.get("scale")
+                self.scale, self.max_fps = kw.get("scale"), kw.get("max_fps")
                 streams.append(self)
 
             def start(self):
@@ -611,6 +611,7 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: streams and app.cam_image.width() == 2)
         self.assertEqual(streams[-1].host, "192.168.1.50")
         self.assertEqual(streams[-1].scale, 1)        # full size in its own tab
+        self.assertEqual(streams[-1].max_fps, camera.frame_rate())   # as many frames as the decoder keeps up with
         self.assertEqual(app.cam_image.get(0, 0), (200, 0, 0))
         self.assertIn(FOUR.label, str(app.cam_caption.cget("text")))
         # back to converting: the stream stops, the tab stays
@@ -830,14 +831,17 @@ class WindowTests(unittest.TestCase):
     def test_window_on_a_screen_left_of_the_main_one(self):
         # there the window's x is negative: Tk writes its place as +-1500+100
         root = self.root
+        place = re.compile(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)")
         root.geometry("820x300+-1500+100")
         root.update_idletasks()
+        # with no screen there, macOS puts it back on one: the window stays wherever it went
+        x = int(place.fullmatch(root.geometry()).group(3))
         self.app.fit_window()   # grows it to fit, where it is
         root.update_idletasks()
-        match = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", root.geometry())
+        match = place.fullmatch(root.geometry())
         self.assertIsNotNone(match, root.geometry())
         self.assertGreater(int(match.group(2)), 300)
-        self.assertEqual(int(match.group(3)), -1500)
+        self.assertEqual(int(match.group(3)), x)
 
     def test_a_failing_call_from_a_worker_doesnt_stop_the_rest(self):
         # camera frames and the printer's screen all come through this queue

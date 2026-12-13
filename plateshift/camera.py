@@ -60,6 +60,12 @@ FULL = (640, 480)   # in the printer tab: a Flashforge camera's own size
 WIDE_FULL = (640, 360)   # and a K1's, 16:9
 
 
+def frame_rate() -> float:
+    """frames a second for the printer tab: Windows' own decoder keeps up with 10,
+    Python's takes about a third of a second a frame, so 3 leave the window some time"""
+    return 10.0 if jpeg.fast_available() else 3.0
+
+
 def online(kind: str, host: str, timeout: float = 1.0) -> bool:
     """whether the printer's camera service answers"""
     try:

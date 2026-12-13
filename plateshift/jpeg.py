@@ -333,6 +333,11 @@ _gdip_lock = threading.Lock()
 _gdip = None   # None: not tried yet; False: not there
 
 
+def fast_available() -> bool:
+    """whether decode_fast has Windows' own decoder to hand frames to"""
+    return sys.platform == "win32" and _gdiplus() is not None
+
+
 def _gdiplus():
     global _gdip
     with _gdip_lock:
