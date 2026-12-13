@@ -11,14 +11,13 @@ import queue
 import re
 import sys
 import shutil
-import tempfile
 import threading
 import tkinter as tk
 import webbrowser
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, dock, inputs, integration, loadsheet, notify, screen,
+from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, dock, inputs, integration, loadsheet, notify, scratch, screen,
                sendprint, typeahead)
 from .icon_data import ICONS
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
@@ -170,6 +169,10 @@ class App:
         self.busy = False
         self._quiet = False
         self._calls: queue.Queue = queue.Queue()
+        # kept g-code and copies for sending, in one folder for this run; and away with
+        # what earlier runs left behind
+        self.session = scratch.new_session()
+        threading.Thread(target=scratch.sweep, daemon=True).start()
         self.settings = load_settings()
         # price per kg of each filament preset, and the currency they're in
         self.prices: dict[str, float] = {}
@@ -353,6 +356,13 @@ class App:
 
     # --- talking to the window from worker threads ----------------------
     # tk must only be touched from its own thread; workers queue calls instead
+
+    def scratch(self, kind: str) -> Path:
+        """a new folder for this run's scratch files: "gcode" from a slice, "send" for a copy"""
+        return scratch.make(self.session, kind)
+
+    def clear_scratch(self):
+        scratch.remove(self.session)
 
     def later(self, fn):
         self._calls.put(fn)
@@ -1430,14 +1440,14 @@ class App:
 
             def gcode_for(it: dict) -> list:
                 files = list(it.get("gcode") or [])
-                if files:
-                    return files
+                if files and all(Path(f).is_file() for f in files):
+                    return files   # kept from the test slice (unless swept away since)
                 slicer = self.slicer_for_testing(target)
                 if slicer is None:
                     raise sendprint.SendError("Sending needs a slicer that can slice from the command line "
                                               "(Flash Studio or OrcaSlicer).")
                 say(f"Slicing {Path(it['output']).name} in {slicer.label}…")
-                result = test_slice(slicer, Path(it["output"]), keep=Path(tempfile.mkdtemp(prefix="plateshift-gcode-")))
+                result = test_slice(slicer, Path(it["output"]), keep=self.scratch("gcode"))
                 if not result.ok:
                     raise sendprint.SendError(f"{Path(it['output']).name} didn't slice: {result.error}")
                 it["gcode"] = list(result.gcode)
@@ -1454,12 +1464,15 @@ class App:
                     for index, (it, number, files) in enumerate(uploads, start=1):
                         out = Path(it["output"])
                         name = out.stem + (f" - plate {number}" if len(files) > 1 else "") + ".gcode"
-                        upload = Path(tempfile.mkdtemp(prefix="plateshift-send-")) / name
-                        shutil.copyfile(files[number - 1], upload)
-                        colours, materials = sendprint.gcode_filaments(upload)
-                        say("Starting the print…" if starting else
-                            f"Sending {index} of {len(uploads)}: {name}…" if len(uploads) > 1 else "Sending…")
-                        sent = sendprint.send(conn, upload, starting, colours, materials)
+                        upload = self.scratch("send") / name
+                        try:
+                            shutil.copyfile(files[number - 1], upload)
+                            colours, materials = sendprint.gcode_filaments(upload)
+                            say("Starting the print…" if starting else
+                                f"Sending {index} of {len(uploads)}: {name}…" if len(uploads) > 1 else "Sending…")
+                            sent = sendprint.send(conn, upload, starting, colours, materials)
+                        finally:
+                            scratch.remove(upload.parent)   # sent (or not): the copy isn't needed
                         sent_names.append(sent.file)
                         notes += [n for n in sent.notes if n not in notes]
                     if len(sent_names) > 1:
@@ -1885,6 +1898,7 @@ class App:
         app = self.cam_app
         if app is not None:
             app.close()
+        self.clear_scratch()
         self.root.destroy()
 
     def camera_frame(self, ppm: bytes):
@@ -2372,7 +2386,7 @@ class App:
                             self.set_status(f"Test slicing {output.name} in {self.tester.label}…")
                             # the g-code is kept, so sending it to the printer needn't slice again
                             result = test_slice(self.tester, output,
-                                                keep=Path(tempfile.mkdtemp(prefix="plateshift-gcode-")))
+                                                keep=self.scratch("gcode"))
                             summary["gcode"] = list(result.gcode)
                             self.write(f"  {'✓' if result.ok else '✗'} {result.line()}",
                                        "ok" if result.ok else "fail")

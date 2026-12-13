@@ -48,6 +48,10 @@ class WindowTests(unittest.TestCase):
             '{"name": "0.20mm Mine @T", "inherits": "0.20mm Standard @T", "wall_loops": "5"}', encoding="utf-8")
         lib = ProfileLibrary(make_profiles(self.tmp / "profiles"), "Testvendor", [("OrcaSlicer", user.parent)])
         self.saved = (gui.TARGETS, gui._settings_file, gui.find_slicers)
+        # the window sweeps old scratch folders as it opens: not this computer's, in a test
+        real_sweep = gui.scratch.sweep
+        gui.scratch.sweep = lambda *a, **k: 0
+        self.addCleanup(setattr, gui.scratch, "sweep", real_sweep)
         gui.TARGETS = [FOUR, ONE, CREALITY]
         gui._settings_file = lambda: self.tmp / "settings.json"
         gui.find_slicers = lambda: []
@@ -58,6 +62,7 @@ class WindowTests(unittest.TestCase):
         self.app.library = lambda target: (target, lib)
 
     def tearDown(self):
+        self.app.clear_scratch()
         self.root.update_idletasks()   # lets waiting popups centre themselves first
         for pending in self.root.tk.call("after", "info"):
             self.root.after_cancel(pending)
@@ -1045,10 +1050,11 @@ class WindowTests(unittest.TestCase):
         gcode = self.tmp / "plate_1.gcode"
         gcode.write_text("G28\n; filament_colour = #FF0000\n; filament_type = PLA\n")
         target = Target("k1", "Creality Test", "Creality", MACHINE, "0.20mm Standard @T", 1, "K1")
-        calls = []
+        calls, uploaded = [], []
         real = self.gui.sendprint.send
         self.gui.sendprint.send = lambda conn, path, start, colours, materials: (
-            calls.append((conn, path.name, start, colours, materials)) or sendprint.Sent(conn.host, path.name, start))
+            uploaded.append(path) or calls.append((conn, path.name, start, colours, materials))
+            or sendprint.Sent(conn.host, path.name, start))
         self.addCleanup(setattr, self.gui.sendprint, "send", real)
         switched = []
         app.after_send = lambda: switched.append(1)
@@ -1064,6 +1070,10 @@ class WindowTests(unittest.TestCase):
         conn, name, start, colours, materials = calls[0]
         self.assertEqual((conn.kind, conn.host, name, start), ("creality", "192.168.1.50", "Robot - K1.gcode", False))
         self.assertEqual((colours, materials), (["#FF0000"], ["PLA"]))
+        # the copy made for sending goes once it's sent; the g-code it came from stays
+        self.assertFalse(uploaded[0].exists())
+        self.assertFalse(uploaded[0].parent.exists())
+        self.assertTrue(gcode.exists())
         saved = json.loads((self.tmp / "settings.json").read_text())
         self.assertEqual(saved["printer_hosts"]["k1"], {"host": "192.168.1.50"})
         # and the address is offered next time
@@ -1077,6 +1087,47 @@ class WindowTests(unittest.TestCase):
         app.send_vars["watch"]()
         self.assertEqual(opened, [("k1", "192.168.1.50")])
         self.assertIn("browser", str(app.send_vars["status"].cget("text")))
+
+    def test_scratch_files_go_when_plateshift_closes(self):
+        # the g-code kept from test slices, for sending, lives in one folder for this run
+        app = self.app
+        session = app.session
+        self.assertTrue(session.is_dir())
+        self.assertEqual(session.parent, Path(tempfile.gettempdir()))
+        kept = app.scratch("gcode")
+        self.assertEqual(kept.parent, session)
+        (kept / "plate_1.gcode").write_text("G28\n")
+        app.clear_scratch()
+        self.assertFalse(session.exists())
+
+    def test_sending_slices_again_when_the_kept_g_code_is_gone(self):
+        from plateshift import sendprint
+        from plateshift.testslice import SliceResult
+        app = self.app
+        target = Target("k1", "Creality Test", "Creality", MACHINE, "0.20mm Standard @T", 1, "K1")
+        sliced = []
+
+        def test_slice(slicer, out, keep=None):
+            sliced.append(out)
+            g = Path(keep) / "plate_1.gcode"
+            g.write_text("G28\n; filament_colour = #FF0000\n; filament_type = PLA\n")
+            return SliceResult(True, 1, 600, 50.0, gcode=[g])
+        saved = (self.gui.test_slice, app.slicer_for_testing, self.gui.sendprint.send)
+        self.gui.test_slice = test_slice
+        app.slicer_for_testing = lambda t: type("S", (), {"label": "OrcaSlicer"})()
+        self.gui.sendprint.send = lambda conn, path, start, colours, materials: sendprint.Sent(conn.host, path.name, start)
+
+        def restore():
+            self.gui.test_slice, app.slicer_for_testing, self.gui.sendprint.send = saved
+        self.addCleanup(restore)
+        app.settings["printer_hosts"] = {"k1": {"host": "192.168.1.50"}}
+        item = {"output": self.tmp / "Robot - K1.3mf", "target": target, "gcode": [self.tmp / "gone" / "plate_1.gcode"]}
+        app.send_dialog(item)
+        v = app.send_vars
+        v["send"]()
+        self.wait(lambda: any(w in str(v["status"].cget("text")) for w in ("Sent", "✗")))
+        self.assertIn("Sent", str(v["status"].cget("text")))
+        self.assertEqual(sliced, [self.tmp / "Robot - K1.3mf"])
 
     def test_send_one_of_several_files_or_all_of_them(self):
         app = self.app
