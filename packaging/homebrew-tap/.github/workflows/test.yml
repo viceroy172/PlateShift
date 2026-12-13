@@ -12,6 +12,7 @@ permissions:
 jobs:
   cask:
     strategy:
+      fail-fast: false
       matrix:
         os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
@@ -22,10 +23,20 @@ jobs:
           brew update
           mkdir -p "$(brew --repository)/Library/Taps/viceroy172"
           ln -s "$GITHUB_WORKSPACE" "$(brew --repository)/Library/Taps/viceroy172/homebrew-tap"
+      - name: what a plain install says before the tap is trusted
+        continue-on-error: true
+        run: brew install --cask viceroy172/tap/plateshift
+      - name: trust the tap
+        run: |
+          brew uninstall --cask plateshift 2>/dev/null || true
+          brew trust viceroy172/tap
       - name: style and audit
         run: |
-          brew style --cask viceroy172/tap/plateshift
-          brew audit --cask --strict --online viceroy172/tap/plateshift
+          # both, so one run shows every finding
+          status=0
+          brew style --cask viceroy172/tap/plateshift || status=1
+          brew audit --cask --strict --online viceroy172/tap/plateshift || status=1
+          exit $status
       - name: install, check, uninstall
         run: |
           brew install --cask viceroy172/tap/plateshift
