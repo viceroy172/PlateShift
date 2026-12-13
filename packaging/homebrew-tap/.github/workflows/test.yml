@@ -1,0 +1,35 @@
+name: test
+
+# checks the cask the way Homebrew does, then installs and removes it on a real Mac
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cask:
+    strategy:
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: tap this repository
+        run: |
+          brew update
+          mkdir -p "$(brew --repository)/Library/Taps/viceroy172"
+          ln -s "$GITHUB_WORKSPACE" "$(brew --repository)/Library/Taps/viceroy172/homebrew-tap"
+      - name: style and audit
+        run: |
+          brew style --cask viceroy172/tap/plateshift
+          brew audit --cask --strict --online viceroy172/tap/plateshift
+      - name: install, check, uninstall
+        run: |
+          brew install --cask viceroy172/tap/plateshift
+          test -x /Applications/PlateShift.app/Contents/MacOS/PlateShift
+          /usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" /Applications/PlateShift.app/Contents/Info.plist
+          brew uninstall --cask --zap plateshift
+          test ! -e /Applications/PlateShift.app
