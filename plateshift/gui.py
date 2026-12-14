@@ -30,6 +30,7 @@ from .profiles import ProfileLibrary, locate, user_preset_dirs
 from .slicers import CAN_TEST, Slicer, find_slicers, open_in, test_slicer
 from .slicers import show_in_folder as reveal
 from .testslice import run as test_slice
+from .testslice import stamp as project_stamp
 
 OK_COLOUR = "#1a7f37"
 FAIL_COLOUR = "#b42318"
@@ -68,19 +69,83 @@ def _settings_file() -> Path:
 
 
 def load_settings() -> dict:
+    path = _settings_file()
     try:
-        return json.loads(_settings_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        text = path.read_text(encoding="utf-8")
+    except OSError:
         return {}
+    try:
+        settings = json.loads(text)
+        if isinstance(settings, dict):
+            return settings
+    except ValueError:
+        pass
+    # damaged (half written by an older plateshift, or edited by hand): kept aside to put
+    # right, rather than saved over with nothing in it
+    try:
+        _replace(path, path.with_name(path.name + ".damaged"))
+    except OSError:
+        pass
+    return {}
 
 
 def save_settings(settings: dict) -> None:
+    """written beside the old file and then swapped in, so a full disk or a crash part way
+    leaves the old settings as they were: never half a file"""
     try:
         path = _settings_file()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+        part = path.with_name(path.name + ".part")
+        try:
+            part.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+            _replace(part, path)
+        finally:
+            if part.exists():
+                part.unlink()
     except OSError:
         pass
+
+
+def _replace(new: Path, old: Path, tries: int = 5) -> None:
+    """os.replace, a few times over: on windows a virus scanner, or another plateshift
+    reading the file, can hold it for a moment"""
+    for attempt in range(tries):
+        try:
+            os.replace(new, old)
+            return
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(0.05)
+
+
+def make_dpi_aware() -> bool:
+    """windows stretches a window that doesn't say it handles the screen's scale, which
+    blurs it on a 150% screen. says it does, as idle does; only heard before the first window"""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    try:
+        ctypes.OleDLL("shcore").SetProcessDpiAwareness(1)   # the main screen's scale
+    except (AttributeError, OSError):   # older than windows 8.1, or told already
+        return False
+    return True
+
+
+def screen_scale(root) -> float:
+    """how much bigger than at 100% (96 dpi) to draw what's sized in pixels. windows only:
+    tk on a mac counts in points, and linux keeps tk's own scaling"""
+    if sys.platform != "win32":
+        return 1.0
+    try:
+        return max(1.0, round(root.winfo_fpixels("1i") / 96, 2))
+    except tk.TclError:
+        return 1.0
+
+
+def camera_zoom(scale: float) -> int:
+    """a camera frame is shown pixel for pixel, sharp, and doubled from 200% up"""
+    return max(1, int(scale))
 
 
 def _explain(exc: Exception) -> str:
@@ -184,7 +249,10 @@ class App:
         self.slicers: dict[str, Slicer] = {s.label: s for s in find_slicers()}
         self.tester: Slicer | None = None
         root.title("PlateShift")
-        root.minsize(800, 600)
+        # sizes in pixels grow with the screen's scale (windows at 150%: half as big again)
+        self.scale = screen_scale(root)
+        self.min_floor = (self.px(800), self.px(600))
+        root.minsize(*self.min_floor)
         # tk drops images nobody holds, so keep them
         self.icons = {size: tk.PhotoImage(data=data) for size, data in ICONS.items()}
         try:
@@ -333,14 +401,16 @@ class App:
         self.cam_panel.pack(side="left", anchor="n")
         self.cam_caption = ttk.Label(self.cam_panel, font=ui_font(9, "bold"))
         self.cam_caption.pack(anchor="w")
-        self.cam_image = tk.PhotoImage(width=camera.FULL[0], height=camera.FULL[1])
+        self.cam_zoom = camera_zoom(self.scale)
+        full_w, full_h = (n * self.cam_zoom for n in camera.FULL)
+        self.cam_image = tk.PhotoImage(width=full_w, height=full_h)
         self.cam_view = ttk.Label(self.cam_panel, image=self.cam_image, compound="center",
-                                  foreground=MUTED, wraplength=camera.FULL[0] - 40, justify="center")
+                                  foreground=MUTED, wraplength=full_w - self.px(40), justify="center")
         self.cam_view.pack(pady=(4, 0))
         self.cam_button = ttk.Button(self.cam_panel, text="Watch in browser", command=self.camera_in_browser)
         # a K1's camera: a browser app window, docked here on Windows
-        self.cam_host = tk.Frame(self.cam_panel, width=camera.WIDE_FULL[0], height=camera.WIDE_FULL[1],
-                                 bg="black")
+        self.cam_host = tk.Frame(self.cam_panel, width=camera.WIDE_FULL[0] * self.cam_zoom,
+                                 height=camera.WIDE_FULL[1] * self.cam_zoom, bg="black")
         self.cam_host.bind("<Configure>", lambda e: self.camera_refit())
         self.cam_app = None
         self.cam_hwnd = None
@@ -351,7 +421,8 @@ class App:
         self.cam_want = None     # (target, kind, address) whose tab is shown
         self.cam_switch = False  # open the printer tab once it's there (after sending)
         # the printer's own screen: temperatures, filaments, the job
-        self.screen = screen.Panel(self.printer_page, on_clear=self.screen_clear, on_action=self.screen_action)
+        self.screen = screen.Panel(self.printer_page, on_clear=self.screen_clear, on_action=self.screen_action,
+                                   scale=self.scale)
         self.screen_conn = None
         self.screen_for = None
         self.screen_after = None
@@ -395,6 +466,15 @@ class App:
         self.root.after(40, self.drain)
 
     # --- settings and small helpers -------------------------------------
+
+    def px(self, size: float) -> int:
+        """a size in pixels at 100%, for this screen"""
+        return round(size * self.scale)
+
+    def icon(self, size: int) -> tk.PhotoImage:
+        """the logo nearest `size` pixels at 100% on this screen (the bigger one of two as near)"""
+        want = size * self.scale
+        return self.icons[min(self.icons, key=lambda s: (abs(s - want), -s))]
 
     def target(self):
         return next((t for t in self.targets if t.label == self.printer.get()), self.targets[0])
@@ -533,12 +613,15 @@ class App:
     def prepare(self, source: Path):
         target = self.target()
         self.set_busy(True)
+        # its colours come up on the convert tab, however the file came: dropped, opened
+        # with plateshift or downloaded, maybe while the log of the last one is open
+        self.show_tab("convert")
         self.progress.configure(mode="indeterminate")
         self.progress.start(12)
         self.set_status(f"Reading {source.name}…")
 
         def work():
-            result = (None, None, None, [], [])
+            result = (source, None, None, [], [])
             try:
                 located, lib = self.library(target)
                 result = (source, located, analyse(source, located, lib), plate_previews(source),
@@ -556,7 +639,9 @@ class App:
         self.progress.configure(mode="determinate", value=0)
         self.set_busy(False)
         if plan is None:
-            self.status.configure(text="✗ Nothing was converted (see below)", fg=FAIL_COLOUR,
+            # why is in the log: shown, above the status bar
+            self.show_tab("log")
+            self.status.configure(text=f"✗ {source.name} can't be converted (see above)", fg=FAIL_COLOUR,
                                   font=ui_font(10, "bold"))
             return
         self.show_plan(source, target, plan, pictures, names)
@@ -659,7 +744,7 @@ class App:
         ttk.Button(buttons, text="Cancel", command=self.close_plan).pack(side="right", padx=6)
         note = target.note or ("Colours sharing a toolhead print in that toolhead's filament."
                                if target.toolheads > 1 else "")
-        self.plan_note = ttk.Label(buttons, text=note, foreground=MUTED, wraplength=520)
+        self.plan_note = ttk.Label(buttons, text=note, foreground=MUTED, wraplength=self.px(520))
         self.plan_note.pack(side="left")
         check = (f"Check the {target.slot_word.lower()}s and their filaments, then Convert."
                  if target.toolheads > 1 else "Check the filament, then Convert.")
@@ -698,7 +783,7 @@ class App:
             self.split_offer.configure(state="disabled", text="One file per plate ✓")
         self.split_offer = ttk.Button(row, text="Use one file per plate", command=use)
         self.split_offer.pack(side="left")
-        ttk.Label(row, text=self.split_offer_text, foreground=MUTED, wraplength=600, justify="left"
+        ttk.Label(row, text=self.split_offer_text, foreground=MUTED, wraplength=self.px(600), justify="left"
                   ).pack(side="left", padx=(8, 0))
 
     def offer_swaps(self, plan, layout: list[int], used: int):
@@ -723,7 +808,7 @@ class App:
         ttk.Checkbutton(self.swap_frame, variable=self.pause_swap, command=toggled,
                         text=f"Pause to swap filament instead of merging colours (keeps all {used} colours)"
                         ).pack(anchor="w", pady=(6, 0))
-        ttk.Label(self.swap_frame, foreground=MUTED, wraplength=760, justify="left",
+        ttk.Label(self.swap_frame, foreground=MUTED, wraplength=self.px(760), justify="left",
                   text=f"Some colours never print at the same height, so they can share a {word}: the "
                        f"print pauses where the next colour starts, you change the spool and carry on."
                   ).pack(anchor="w", padx=(22, 0))
@@ -742,7 +827,7 @@ class App:
         if not images:
             return
         first = images[0]
-        small = first.subsample(max(1, math.ceil(max(first.width(), first.height()) / 110)))
+        small = first.subsample(max(1, math.ceil(max(first.width(), first.height()) / self.px(110))))
         self.plate_images = images + [small]
         frame = ttk.Frame(box)
         frame.pack(anchor="n")
@@ -987,7 +1072,7 @@ class App:
             row=3, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
         problem = ttk.Label(box, foreground=FAIL_COLOUR)
         problem.grid(row=4, column=0, columnspan=3, sticky="w")
-        ttk.Label(box, foreground=MUTED, font=ui_font(8), wraplength=300, justify="left",
+        ttk.Label(box, foreground=MUTED, font=ui_font(8), wraplength=self.px(300), justify="left",
                   text="PlateShift only reads the price from your slicer's filament profile. A price "
                        "changed here is used by PlateShift and saved in converted files, but the "
                        "profile itself isn't changed.").grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
@@ -1028,9 +1113,10 @@ class App:
     # --- toolhead colours --------------------------------------------------
 
     def _swatch_image(self, colour: str) -> tk.PhotoImage:
-        img = tk.PhotoImage(width=18, height=12)
-        img.put("#666666", to=(0, 0, 18, 12))
-        img.put(colour, to=(1, 1, 17, 11))
+        w, h = self.px(18), self.px(12)
+        img = tk.PhotoImage(width=w, height=h)
+        img.put("#666666", to=(0, 0, w, h))
+        img.put(colour, to=(1, 1, w - 1, h - 1))
         self._menu_images.append(img)  # tk drops images nobody holds
         return img
 
@@ -1072,7 +1158,7 @@ class App:
         """a slim dark band with the logo, like the website's"""
         band = tk.Frame(root, bg=BRAND_DARK, padx=12, pady=8)
         band.pack(fill="x")
-        tk.Label(band, image=self.icons[32], bg=BRAND_DARK).pack(side="left")
+        tk.Label(band, image=self.icon(32), bg=BRAND_DARK).pack(side="left")
         tk.Label(band, text="PlateShift", font=ui_font(13, "bold"), fg=BRAND_TEXT, bg=BRAND_DARK).pack(
             side="left", padx=(8, 0))
         tk.Label(band, text="MakerWorld, Printables and Creality Cloud projects for your own printer · "
@@ -1087,14 +1173,14 @@ class App:
         win = self.about_page
         band = tk.Frame(win, bg=BRAND_DARK, padx=24, pady=16)
         band.pack(fill="x")
-        tk.Label(band, image=self.icons[48], bg=BRAND_DARK).pack(side="left")
+        tk.Label(band, image=self.icon(48), bg=BRAND_DARK).pack(side="left")
         names = tk.Frame(band, bg=BRAND_DARK)
         names.pack(side="left", padx=(12, 0))
         tk.Label(names, text="PlateShift", font=ui_font(16, "bold"), fg=BRAND_TEXT, bg=BRAND_DARK).pack(anchor="w")
         tk.Label(names, text=f"Version {__version__}", fg=BRAND_MUTED, bg=BRAND_DARK).pack(anchor="w")
         box = ttk.Frame(win, padding=(24, 16))
         box.pack(fill="both", expand=True)
-        ttk.Label(box, wraplength=560, justify="left",
+        ttk.Label(box, wraplength=self.px(560), justify="left",
                   text="Converts 3MF projects from Bambu Studio, MakerWorld, PrusaSlicer, Printables and Creality "
                        "Cloud so they open ready to print on another printer. Everything happens on this computer; "
                        + ("nothing is sent anywhere, except a daily check for a new version, switched on in Options."
@@ -1104,7 +1190,7 @@ class App:
                         **({"bg": self.bg} if self.bg else {}))
         link.pack(anchor="w", pady=(10, 0))
         link.bind("<Button-1>", lambda e: webbrowser.open(REPO_URL))
-        ttk.Label(box, wraplength=560, justify="left", foreground=MUTED,
+        ttk.Label(box, wraplength=self.px(560), justify="left", foreground=MUTED,
                   text="Source code, help and new versions are on GitHub. Free software under the GNU AGPL "
                        "v3 or later. Not affiliated with Bambu Lab, MakerWorld, Prusa Research, Printables, "
                        "Flashforge, Creality or Snapmaker.").pack(
@@ -1129,7 +1215,7 @@ class App:
         box.pack(fill="both", expand=True)
 
         ttk.Label(box, text="Open 3MF files with PlateShift", font=ui_font(10, "bold")).pack(anchor="w")
-        state = ttk.Label(box, foreground=MUTED, wraplength=440, justify="left")
+        state = ttk.Label(box, foreground=MUTED, wraplength=self.px(440), justify="left")
         state.pack(anchor="w", pady=(2, 6))
         row = ttk.Frame(box)
         row.pack(anchor="w")
@@ -1164,7 +1250,7 @@ class App:
         watch = tk.BooleanVar(value=bool(self.settings.get("watch_downloads")))
         ttk.Checkbutton(box, variable=watch, text="Open new 3MF downloads in PlateShift while it's open").pack(
             anchor="w", pady=(4, 0))
-        ttk.Label(box, foreground=MUTED, wraplength=440, justify="left",
+        ttk.Label(box, foreground=MUTED, wraplength=self.px(440), justify="left",
                   text=f"Watches {integration.downloads_folder()}. When a 3MF file finishes downloading, "
                        "for example from MakerWorld, Printables or Creality Cloud, PlateShift comes forward with it ready to "
                        "convert.").pack(
@@ -1198,7 +1284,7 @@ class App:
                             " or Linux); without either it opens in your browser."))
         else:
             note = f"PlateShift doesn't know how to show the {camera.name(target)}'s camera yet."
-        cam_note = ttk.Label(box, foreground=MUTED, wraplength=440, justify="left", text=note)
+        cam_note = ttk.Label(box, foreground=MUTED, wraplength=self.px(440), justify="left", text=note)
         cam_note.pack(anchor="w", pady=(2, 0))
 
         told = tk.BooleanVar(value=bool(self.settings.get("notify_prints", True)))
@@ -1245,7 +1331,7 @@ class App:
         sheet = tk.BooleanVar(value=bool(self.settings.get("load_sheet", True)))
         ttk.Checkbutton(box, variable=sheet, text="Save a load sheet beside each converted file").pack(
             anchor="w", pady=(4, 0))
-        ttk.Label(box, foreground=MUTED, wraplength=440, justify="left",
+        ttk.Label(box, foreground=MUTED, wraplength=self.px(440), justify="left",
                   text="A short text file saying which filament to load in each toolhead or slot, "
                        "when to swap spools, and after a test slice how much each one uses. "
                        "Only for prints with more than one filament.").pack(anchor="w", pady=(2, 0))
@@ -1259,7 +1345,7 @@ class App:
         check = tk.BooleanVar(value=bool(self.settings.get("check_updates")))
         ttk.Checkbutton(box, variable=check, text="Check once a day for a new version of PlateShift").pack(
             anchor="w", pady=(4, 0))
-        ttk.Label(box, foreground=MUTED, wraplength=440, justify="left",
+        ttk.Label(box, foreground=MUTED, wraplength=self.px(440), justify="left",
                   text="Off unless you switch it on. When it's on, PlateShift asks GitHub for the number of the "
                        "newest PlateShift release, and nothing else. It never downloads or installs anything: "
                        "a new version is shown at the top of the window, with a link to it.").pack(
@@ -1419,7 +1505,7 @@ class App:
             ttk.Label(box, text="Check code").grid(row=row, column=0, sticky="w", pady=(6, 0))
             ttk.Entry(box, textvariable=check, width=24).grid(row=row, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
             row += 1
-            ttk.Label(box, foreground=MUTED, wraplength=320, justify="left",
+            ttk.Label(box, foreground=MUTED, wraplength=self.px(320), justify="left",
                       text=("Filled in from Flash Studio, which has connected to this printer." if from_flash_studio
                             else "Both are on the printer's screen: the serial number under About, the check code "
                                  "where LAN mode is switched on.")).grid(row=row, column=1, sticky="w", padx=(8, 0))
@@ -1482,14 +1568,14 @@ class App:
                 every.set(True)
                 send_every()
         row += 1
-        ttk.Label(box, foreground=MUTED, wraplength=380, justify="left",
+        ttk.Label(box, foreground=MUTED, wraplength=self.px(380), justify="left",
                   text="Check the bed is clear and the right filament is loaded first. Otherwise the file is "
                        "only sent, and you start it from the printer's screen."
                        + (" Sending every one never starts any: they wait on the printer, and you start each "
                           "from its screen when the bed is clear." if several else "")).grid(
             row=row, column=0, columnspan=2, sticky="w")
         row += 1
-        status = tk.Label(box, text="", wraplength=380, justify="left", font=ui_font(9),
+        status = tk.Label(box, text="", wraplength=self.px(380), justify="left", font=ui_font(9),
                           **({"bg": self.bg} if self.bg else {}))
         status.grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 0))
         buttons = ttk.Frame(box)
@@ -1536,17 +1622,22 @@ class App:
 
             def gcode_for(it: dict) -> list:
                 files = list(it.get("gcode") or [])
-                if files and all(Path(f).is_file() for f in files):
+                out = Path(it["output"])
+                # changed in the slicer and saved since its test slice: that g-code is out of date
+                now = project_stamp(out)
+                changed = it.get("sliced") is not None and now is not None and now != it["sliced"]
+                if files and all(Path(f).is_file() for f in files) and not changed:
                     return files   # kept from the test slice (unless swept away since)
                 slicer = self.slicer_for_testing(target)
                 if slicer is None:
                     raise sendprint.SendError("Sending needs a slicer that can slice from the command line "
                                               "(Flash Studio or OrcaSlicer).")
-                say(f"Slicing {Path(it['output']).name} in {slicer.label}…")
-                result = test_slice(slicer, Path(it["output"]), keep=self.scratch("gcode"))
+                say(f"{out.name} has changed since its test slice: slicing it again in {slicer.label}…" if changed
+                    else f"Slicing {out.name} in {slicer.label}…")
+                result = test_slice(slicer, out, keep=self.scratch("gcode"))
                 if not result.ok:
-                    raise sendprint.SendError(f"{Path(it['output']).name} didn't slice: {result.error}")
-                it["gcode"] = list(result.gcode)
+                    raise sendprint.SendError(f"{out.name} didn't slice: {result.error}")
+                it["gcode"], it["sliced"] = list(result.gcode), now
                 return it["gcode"]
 
             def work():
@@ -1707,7 +1798,7 @@ class App:
             self.cam_closed_by_user = None   # another printer: its camera may open again
         self.cam_current = (target.key, host, kind)
         self.cam_caption.configure(text=f"{camera.name(target)} camera")
-        self.cam_image.configure(width=camera.FULL[0], height=camera.FULL[1])
+        self.cam_image.configure(width=camera.FULL[0] * self.cam_zoom, height=camera.FULL[1] * self.cam_zoom)
         self.cam_image.blank()
         self.cam_host.pack_forget()
         if not self.cam_view.winfo_manager():
@@ -1907,10 +1998,13 @@ class App:
         return height, top
 
     @staticmethod
-    def min_size(want_width: int, want_height: int, screen_width: int, screen_height: int) -> tuple[int, int]:
+    def min_size(want_width: int, want_height: int, screen_width: int, screen_height: int,
+                 floor: tuple[int, int] = (800, 600)) -> tuple[int, int]:
         """the smallest the window may go: what its contents ask for, within the screen
-        (40 and 80 for the window's edges, title bar and taskbar), and never below 800 x 600"""
-        return (max(800, min(want_width, screen_width - 40)), max(600, min(want_height, screen_height - 80)))
+        (40 and 80 for the window's edges, title bar and taskbar), and never below the floor,
+        800 x 600 at 100%"""
+        return (max(floor[0], min(want_width, screen_width - 40)),
+                max(floor[1], min(want_height, screen_height - 80)))
 
     def fit_window(self):
         """the window can't be made smaller than its contents need, and grows when they need
@@ -1918,7 +2012,7 @@ class App:
         root = self.root
         root.update_idletasks()
         min_width, min_height = self.min_size(root.winfo_reqwidth(), root.winfo_reqheight(),
-                                              root.winfo_screenwidth(), root.winfo_screenheight())
+                                              root.winfo_screenwidth(), root.winfo_screenheight(), self.min_floor)
         root.minsize(min_width, min_height)
         if root.state() != "normal":
             return   # maximised or full screen: the user's choice
@@ -1999,7 +2093,13 @@ class App:
 
     def camera_frame(self, ppm: bytes):
         try:
-            self.cam_image.configure(width=0, height=0, data=ppm, format="PPM")
+            if self.cam_zoom == 1:
+                self.cam_image.configure(width=0, height=0, data=ppm, format="PPM")
+            else:   # a screen at 200% or more: each pixel doubled, still sharp
+                frame = tk.PhotoImage(data=ppm, format="PPM")
+                self.cam_image.configure(width=0, height=0)
+                self.cam_image.blank()
+                self.cam_image.tk.call(self.cam_image, "copy", frame, "-zoom", self.cam_zoom, self.cam_zoom)
             self.cam_view.configure(text="")
         except tk.TclError:
             pass   # a damaged frame; the next one will do
@@ -2072,7 +2172,7 @@ class App:
         win.transient(self.root)
         box = ttk.Frame(win, padding=16)
         box.pack(fill="both", expand=True)
-        ttk.Label(box, wraplength=440, justify="left",
+        ttk.Label(box, wraplength=self.px(440), justify="left",
                   text="Choose a printer your slicers have profiles for. It's added to the brand and model "
                        "boxes, and PlateShift converts for it with those profiles.").grid(
             row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
@@ -2087,12 +2187,12 @@ class App:
         models = ttk.Combobox(box, textvariable=model, state="readonly", width=40)
         models.grid(row=2, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
         typeahead.attach(models)
-        about = ttk.Label(box, foreground=MUTED, wraplength=440, justify="left")
+        about = ttk.Label(box, foreground=MUTED, wraplength=self.px(440), justify="left")
         about.grid(row=3, column=1, sticky="w", padx=(8, 0), pady=(4, 0))
         slots_label = ttk.Label(box, text="Colours at once")
         slots = tk.StringVar(value="1")
         slots_box = ttk.Spinbox(box, from_=1, to=16, textvariable=slots, width=5)
-        slots_hint = ttk.Label(box, foreground=MUTED, wraplength=440, justify="left",
+        slots_hint = ttk.Label(box, foreground=MUTED, wraplength=self.px(440), justify="left",
                                text="More than 1 if a colour unit (AMS, CFS, MMU…) feeds its nozzle.")
         listed: dict[str, catalogue.Machine] = {}
         if not found:
@@ -2109,7 +2209,7 @@ class App:
             models.configure(values=list(listed))
             model.set(next(iter(listed), ""))
 
-        listed_already = ttk.Label(box, foreground=BRAND_BLUE, wraplength=440, justify="left")
+        listed_already = ttk.Label(box, foreground=BRAND_BLUE, wraplength=self.px(440), justify="left")
         add_button: list = []   # made below, with the other buttons
 
         def chosen():
@@ -2207,7 +2307,7 @@ class App:
         from .licence_texts import LICENCES
         win = self.licences_window = self.popup((820, 560))
         win.title("PlateShift licences")
-        win.minsize(560, 360)
+        win.minsize(self.px(560), self.px(360))
         box = ttk.Frame(win, padding=12)
         box.pack(fill="both", expand=True)
         box.columnconfigure(1, weight=1)
@@ -2218,7 +2318,7 @@ class App:
         names.grid(row=0, column=0, sticky="ns", padx=(0, 10))
         right = ttk.Frame(box)
         right.grid(row=0, column=1, sticky="nsew")
-        summary = ttk.Label(right, font=ui_font(9, "bold"), wraplength=600, justify="left")
+        summary = ttk.Label(right, font=ui_font(9, "bold"), wraplength=self.px(600), justify="left")
         summary.pack(anchor="w", pady=(0, 6))
         text = tk.Text(right, wrap="word", font=mono_font(9), relief="solid", bd=1, padx=8, pady=6)
         scroll = ttk.Scrollbar(right, command=text.yview)
@@ -2481,7 +2581,9 @@ class App:
                         self.later(lambda n=step: self.progress.configure(value=n))
                         if testing:
                             self.set_status(f"Test slicing {output.name} in {self.tester.label}…")
-                            # the g-code is kept, so sending it to the printer needn't slice again
+                            # the g-code is kept, so sending it to the printer needn't slice again,
+                            # unless the project is changed in the slicer after this
+                            summary["sliced"] = project_stamp(report.output)
                             result = test_slice(self.tester, output,
                                                 keep=self.scratch("gcode"))
                             summary["gcode"] = list(result.gcode)
@@ -2558,7 +2660,7 @@ class App:
         box = ttk.Frame(win, padding=16)
         box.pack(fill="both", expand=True)
         tk.Label(box, text=headline.split(", opening")[0], fg=OK_COLOUR if ok else FAIL_COLOUR,
-                 font=ui_font(11, "bold"), wraplength=460, justify="left",
+                 font=ui_font(11, "bold"), wraplength=self.px(460), justify="left",
                  **({"bg": self.bg} if self.bg else {})).pack(anchor="w", pady=(0, 8))
         sendable = [r for r in results if "output" in r and sendprint.kind_for(r["target"].vendor, r["target"].key)]
         shown = results[:8]
@@ -2573,7 +2675,7 @@ class App:
             text.pack(side="left", padx=(6, 0), fill="x")
             ttk.Label(text, text=item["name"], font=ui_font(10, "bold")).pack(anchor="w")
             for line, colour in self.result_lines(item):
-                ttk.Label(text, text=line, foreground=colour, wraplength=430, justify="left").pack(anchor="w")
+                ttk.Label(text, text=line, foreground=colour, wraplength=self.px(430), justify="left").pack(anchor="w")
             if len(results) > 1:   # each file's own buttons; one file uses the ones at the bottom
                 own = ttk.Frame(row)
                 own.pack(side="right", anchor="n", padx=(12, 0))
@@ -2670,6 +2772,7 @@ class App:
 def main(files: list[str] | None = None) -> int:
     if files is None:
         files = sys.argv[1:]
+    make_dpi_aware()   # before the window, or windows takes no notice
     root = tk.Tk()
     App(root, [Path(f) for f in files or [] if f.lower().endswith(".3mf")])
     root.mainloop()

@@ -274,30 +274,42 @@ class Panel:
     resume and cancel (on_action, with "light_on", "pause" and so on); whoever handles
     them asks first where it matters"""
 
-    def __init__(self, parent, on_clear=None, on_action=None):
+    def __init__(self, parent, on_clear=None, on_action=None, scale: float = 1.0):
+        # laid out in pixels at 100%; drawn `scale` times bigger (windows at 150%: 1.5)
+        self.k = scale
         self.frame = tk.Frame(parent, bg=BACK, highlightthickness=0)
-        self.canvas = tk.Canvas(self.frame, width=WIDTH, height=60, bg=BACK, highlightthickness=0)
+        self.canvas = tk.Canvas(self.frame, width=self._px(WIDTH), height=self._px(60), bg=BACK,
+                                highlightthickness=0)
         self.canvas.pack()
         self.on_clear = on_clear
         self.clear_button = tk.Button(self.frame, text="Clear and set to Ready…", command=self._clear,
                                       bg=TILE, fg=TEXT, activebackground=ACCENT, activeforeground=HEAD,
-                                      relief="flat", padx=10, pady=4, cursor="hand2")
+                                      relief="flat", padx=self._px(10), pady=self._px(4), cursor="hand2")
         self.on_action = on_action
         row = self.controls = tk.Frame(self.frame, bg=BACK)
         self.buttons = {}
         for name, text in (("light", "Light"), ("pause", "Pause…"), ("resume", "Resume…"), ("cancel", "Cancel…")):
             self.buttons[name] = tk.Button(row, text=text, command=lambda n=name: self._act(n), bg=TILE, fg=TEXT,
                                            activebackground=ACCENT, activeforeground=HEAD, relief="flat",
-                                           padx=8, pady=3, cursor="hand2")
+                                           padx=self._px(8), pady=self._px(3), cursor="hand2")
         self.buttons["cancel"].configure(bg=ERROR)
         self.light_on = None
         self.thumb = None   # the job's picture, from the printer
         family = tkfont.nametofont("TkDefaultFont").actual("family")
         # sizes in pixels (negative), like the layout: point sizes grow on a high-resolution
         # screen while the tiles don't, and the text would overlap
-        self.big = tkfont.Font(family=family, size=-16, weight="bold")
-        self.bold = tkfont.Font(family=family, size=-12, weight="bold")
-        self.small = tkfont.Font(family=family, size=-11)
+        self.big = tkfont.Font(family=family, size=-self._px(16), weight="bold")
+        self.bold = tkfont.Font(family=family, size=-self._px(12), weight="bold")
+        self.small = tkfont.Font(family=family, size=-self._px(11))
+
+    def _px(self, size: float) -> int:
+        return round(size * self.k)
+
+    def _scaled(self, height: float) -> None:
+        """drawn at 100%: everything moved out to this screen's scale, and the height set"""
+        if self.k != 1:
+            self.canvas.scale("all", 0, 0, self.k, self.k)
+        self.canvas.configure(height=self._px(height))
 
     # --- drawing helpers ----------------------------------------------------
 
@@ -305,6 +317,7 @@ class Panel:
         self.canvas.create_text(x, y, text=text, font=font or self.small, fill=fill, anchor=anchor)
 
     def _fit(self, text: str, font, width: int) -> str:
+        width = width * self.k   # the font is already this screen's size
         if font.measure(text) <= width:
             return text
         while text and font.measure(text + "…") > width:
@@ -345,7 +358,7 @@ class Panel:
             image = tk.PhotoImage(data=png)
         except tk.TclError:
             return   # not a picture Tk can read: shown without one
-        step = max(1, -(-max(image.width(), image.height()) // THUMB))
+        step = max(1, -(-max(image.width(), image.height()) // self._px(THUMB)))
         self.thumb = image.subsample(step) if step > 1 else image
 
     def _act(self, name: str):
@@ -384,7 +397,7 @@ class Panel:
         self._controls(None)
         y = self._header(model, "Offline", WARN)
         self._text(WIDTH // 2, y + 14, self._fit(message, self.small, WIDTH - 16), self.small, SOFT, anchor="n")
-        self.canvas.configure(height=y + 40)
+        self._scaled(y + 40)
 
     def show(self, s: Status):
         state_colour = ACCENT if s.busy else WARN if s.state == "Error" else SOFT
@@ -412,7 +425,7 @@ class Panel:
             if text:
                 self._text(WIDTH // 2, y + 2, text, self.small, SOFT, anchor="n")
                 y += 16
-        self.canvas.configure(height=y + 2)
+        self._scaled(y + 2)
         self.clear_button.configure(text="Clear the message…" if s.error else "Clear and set to Ready…")
         self._clearing(s.clearable)
         self._controls(s)
@@ -479,7 +492,8 @@ class Panel:
         for i, f in enumerate(s.slots, start=1):
             cx, cy, r = 2 + step * (i - 0.5), y + 16, 10
             if i == s.active_slot:
-                self.canvas.create_oval(cx - r - 3, cy - r - 3, cx + r + 3, cy + r + 3, outline=ACCENT, width=2)
+                self.canvas.create_oval(cx - r - 3, cy - r - 3, cx + r + 3, cy + r + 3, outline=ACCENT,
+                                        width=self._px(2))
             if f.loaded and f.colour:
                 self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill=f.colour, outline=SOFT)
             else:

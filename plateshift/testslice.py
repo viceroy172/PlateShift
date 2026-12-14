@@ -39,6 +39,16 @@ _GRAMS = re.compile(r"^; total filament used \[g\] = ([\d.]+)")
 _EACH = re.compile(r"^; filament used \[g\] = (.+)$")
 
 
+def stamp(project: Path) -> tuple[int, int] | None:
+    """the project file's size and time: when they've changed since a slice, its g-code is
+    out of date (the project was opened in the slicer, changed and saved). None if it's gone"""
+    try:
+        info = Path(project).stat()
+    except OSError:
+        return None
+    return info.st_size, info.st_mtime_ns
+
+
 def _seconds(text: str) -> int:
     total = 0
     for value, unit in re.findall(r"(\d+)([dhms])", text):

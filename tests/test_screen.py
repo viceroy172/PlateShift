@@ -323,6 +323,25 @@ class PanelTests(unittest.TestCase):
         self.assertLessEqual(panel.bold.metrics("linespace"), 17)
         self.assertLessEqual(panel.small.metrics("linespace"), 15)
 
+    def test_drawn_bigger_on_a_scaled_screen(self):
+        # windows at 150% draws plateshift at the real dpi rather than stretching it: the
+        # screen grows with the text around it, laid out the same
+        plain = screen.Panel(self.root)
+        plain.show(screen.Status.from_detail(PRINTING))
+        big = screen.Panel(self.root, scale=1.5)
+        big.show(screen.Status.from_detail(PRINTING))
+        self.assertEqual(int(big.canvas.cget("width")), 480)
+        self.assertEqual((-big.big.cget("size"), -big.bold.cget("size"), -big.small.cget("size")), (24, 18, 16))
+        self.assertAlmostEqual(int(big.canvas.cget("height")), int(plain.canvas.cget("height")) * 1.5, delta=2)
+        self.assertEqual(self.texts(big), self.texts(plain))
+        # the temperature tiles: half as wide again, in the same order
+        tiles = [big.canvas.coords(i) for i in big.canvas.find_all() if big.canvas.type(i) == "rectangle"]
+        plain_tiles = [plain.canvas.coords(i) for i in plain.canvas.find_all() if plain.canvas.type(i) == "rectangle"]
+        for a, b in zip(plain_tiles, tiles, strict=True):
+            self.assertEqual([round(v * 1.5) for v in a], [round(v) for v in b])
+        big.offline("No reply from the printer")
+        self.assertEqual(int(big.canvas.cget("width")), 480)
+
     def test_one_nozzle_panel(self):
         panel = screen.Panel(self.root)
         panel.show(screen.Status.from_detail(ONE_NOZZLE))

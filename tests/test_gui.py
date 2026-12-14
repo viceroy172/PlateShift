@@ -46,7 +46,8 @@ class WindowTests(unittest.TestCase):
         user.mkdir(parents=True)
         (user / "0.20mm Mine @T.json").write_text(
             '{"name": "0.20mm Mine @T", "inherits": "0.20mm Standard @T", "wall_loops": "5"}', encoding="utf-8")
-        lib = ProfileLibrary(make_profiles(self.tmp / "profiles"), "Testvendor", [("OrcaSlicer", user.parent)])
+        lib = self.lib = ProfileLibrary(make_profiles(self.tmp / "profiles"), "Testvendor",
+                                        [("OrcaSlicer", user.parent)])
         self.saved = (gui.TARGETS, gui._settings_file, gui.find_slicers)
         # the window sweeps old scratch folders as it opens: not this computer's, in a test
         real_sweep = gui.scratch.sweep
@@ -780,12 +781,113 @@ class WindowTests(unittest.TestCase):
         self.assertNotIn(str(app.status), [str(w) for w in app.convert_page.winfo_children()])
         self.assertFalse(str(app.status).startswith(str(app.tabs)))
 
+    def test_a_new_file_shows_on_the_convert_tab(self):
+        # converting opens the log; a file dropped, opened with PlateShift or just downloaded
+        # after that must bring its colour panel into view, not build it behind the log
+        app = self.app
+        app.show_tab("log")
+        app.handle_files([self.six_colours()])
+        self.wait(self.panel_ready)
+        self.assertEqual(app.tabs.select(), str(app.convert_page))
+
+    def test_a_file_that_cant_be_read_says_where_to_look(self):
+        app = self.app
+        bad = self.tmp / "broken.3mf"
+        bad.write_bytes(b"not a zip at all")
+        app.handle_files([bad])
+        self.wait(lambda: not app.busy)
+        status = str(app.status.cget("text"))
+        self.assertIn("broken.3mf can't be converted", status)
+        self.assertIn("see above", status)
+        # the reason is in the log, which is its own tab: shown, with the status bar below it
+        self.assertEqual(app.tabs.select(), str(app.log_page))
+        self.assertIn("broken.3mf", self.log())
+
+    def test_sending_slices_again_when_the_project_changed_since_its_test_slice(self):
+        # converted and test sliced, then changed in the slicer and saved: the g-code kept from
+        # the test slice is the old version, so the project is sliced again before it's sent
+        from plateshift import sendprint, testslice
+        from plateshift.testslice import SliceResult
+        app = self.app
+        app.printer.set(FOUR.label)
+        sliced, sent = [], []
+
+        def test_slice(slicer, out, keep=None):
+            sliced.append(Path(out))
+            g = Path(keep) / "plate_1.gcode"
+            g.write_text("G28\n; filament_colour = #FF0000\n; filament_type = PLA\n")
+            return SliceResult(True, 1, 600, 50.0, gcode=[g], grams_each=[50.0])
+        saved = (self.gui.test_slice, self.gui.sendprint.send)
+        self.gui.test_slice = test_slice
+        self.gui.sendprint.send = lambda conn, path, start, colours, materials: (
+            sent.append(path.name) or sendprint.Sent(conn.host, path.name, start))
+
+        def restore():
+            self.gui.test_slice, self.gui.sendprint.send = saved
+        self.addCleanup(restore)
+        app.tester = type("Fake", (), {"label": "Fake slicer"})()
+        app.slicer_for_testing = lambda target: app.tester
+        app.check.set(True)
+        app.handle_files([self.six_colours()])
+        self.wait(self.panel_ready)
+        app.convert_plan()
+        self.wait(lambda: not app.busy and app.last_output is not None)
+        out = app.last_output
+        self.assertEqual(sliced, [out])
+        self.assertEqual(app.results[0]["sliced"], testslice.stamp(out))   # what was sliced, when
+
+        k1 = Target("k1", "Creality Test", "Creality", MACHINE, "0.20mm Standard @T", 1, "K1")
+        app.settings["printer_hosts"] = {"k1": {"host": "192.168.1.50"}}
+        item = dict(app.results[0], target=k1)
+
+        def send():
+            app.send_dialog(item)
+            status = app.send_vars["status"]
+            app.send_vars["send"]()
+            self.wait(lambda: any(w in str(status.cget("text")) for w in ("Sent", "✗")))
+            self.assertIn("Sent", str(status.cget("text")))
+        send()
+        self.assertEqual(len(sliced), 1)    # unchanged: the test slice's g-code goes
+        with open(out, "ab") as fh:         # saved again in the slicer
+            fh.write(b"\0")
+        send()
+        self.assertEqual(sliced, [out, out])
+        send()
+        self.assertEqual(len(sliced), 2)    # and that slice is the one sent from then on
+
     def test_minimum_window_size_fits_what_is_shown(self):
         size = self.gui.App.min_size
         # (what the window's contents ask for, the screen) -> the smallest the window may go
         self.assertEqual(size(1000, 700, 1920, 1080), (1000, 700))
         self.assertEqual(size(500, 300, 1920, 1080), (800, 600))     # never below 800 x 600
         self.assertEqual(size(2400, 1300, 1920, 1080), (1880, 1000))  # never bigger than the screen
+        # on a screen scaled to 150% the floor is in its own, smaller pixels
+        self.assertEqual(size(500, 300, 2880, 1620, (1200, 900)), (1200, 900))
+
+    def test_sizes_follow_the_screens_scale(self):
+        # on a 150% screen windows draws plateshift at the real dpi instead of stretching it,
+        # so what's sized in pixels grows with the text
+        gui = self.gui
+        real = gui.screen_scale
+        gui.screen_scale = lambda root: 1.5
+        self.addCleanup(setattr, gui, "screen_scale", real)
+        self.app.clear_scratch()
+        self.root.destroy()
+        self.root = tk.Tk()
+        self.root.bell = lambda: None
+        app = self.app = gui.App(self.root, [])
+        app.library = lambda target: (target, self.lib)
+        self.assertEqual(app.scale, 1.5)
+        self.assertEqual(app.px(440), 660)
+        self.assertEqual(app.min_floor, (1200, 900))
+        self.assertEqual(int(app.screen.canvas.cget("width")), 480)    # the printer's screen
+        logo = next(w for w in app.root.winfo_children()[0].winfo_children() if w.winfo_class() == "Label")
+        self.assertEqual(str(logo.cget("image")), str(app.icons[48]))  # the 48 px logo, not the 32
+        # a camera frame is shown pixel for pixel up to 200%, then doubled
+        self.assertEqual([gui.camera_zoom(s) for s in (1.0, 1.25, 1.5, 2.0, 2.5)], [1, 1, 1, 2, 2])
+        app.handle_files([self.six_colours()])
+        self.wait(self.panel_ready)
+        self.assertEqual(app.tabs.select(), str(app.convert_page))
         app = self.app
         app.fit_window()
         self.root.update_idletasks()
@@ -1460,6 +1562,110 @@ class WindowTests(unittest.TestCase):
         self.wait(self.panel_ready)
         texts = [w.cget("text") for w in app.heads_frame.winfo_children() if w.winfo_class() == "TLabel"]
         self.assertTrue(any("no TPU preset" in t for t in texts), texts)
+
+
+class SettingsFileTests(unittest.TestCase):
+    """settings.json holds your printers, their addresses and your prices: it's never left
+    half written, which would read as no settings at all and lose them on the next save"""
+
+    def setUp(self):
+        import plateshift.gui as gui
+        self.gui = gui
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.file = self.tmp / "PlateShift" / "settings.json"
+        real = gui._settings_file
+        gui._settings_file = lambda: self.file
+        self.addCleanup(setattr, gui, "_settings_file", real)
+
+    def files(self) -> list[str]:
+        return sorted(p.name for p in self.file.parent.iterdir())
+
+    def test_a_failed_save_leaves_the_old_settings(self):
+        gui = self.gui
+        gui.save_settings({"printer": "Mine", "filament_prices": {"PLA": 350}})
+        self.assertEqual(gui.load_settings(), {"printer": "Mine", "filament_prices": {"PLA": 350}})
+        before = self.file.read_bytes()
+        # the disk fills up half way through writing
+        real_write = Path.write_text
+
+        def half(path, text, *a, **k):
+            real_write(path, text[:len(text) // 2], *a, **k)
+            raise OSError(28, "No space left on device")
+        Path.write_text = half
+        try:
+            gui.save_settings({"printer": "Other"})
+        finally:
+            Path.write_text = real_write
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual(self.files(), ["settings.json"])   # and nothing left lying about
+        # or it's written but can't be swapped in (another program has it open)
+        real_replace = gui.os.replace
+        gui.os.replace = lambda *a: (_ for _ in ()).throw(PermissionError(13, "Access is denied"))
+        try:
+            gui.save_settings({"printer": "Other"})
+        finally:
+            gui.os.replace = real_replace
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual(self.files(), ["settings.json"])
+
+    def test_damaged_settings_are_kept_aside(self):
+        self.file.parent.mkdir(parents=True)
+        self.file.write_text('{"printer": "Mine", "my_printers": [', encoding="utf-8")
+        self.assertEqual(self.gui.load_settings(), {})
+        # not overwritten by the next save: kept beside it, to be put right by hand
+        self.gui.save_settings({"printer": "Other"})
+        self.assertEqual((self.file.parent / "settings.json.damaged").read_text(encoding="utf-8"),
+                         '{"printer": "Mine", "my_printers": [')
+        self.assertEqual(self.gui.load_settings(), {"printer": "Other"})
+
+
+class ScreenScaleTests(unittest.TestCase):
+    """Windows stretches a window that doesn't say it handles the screen's scale, which
+    blurs it at 150%. PlateShift says it does, and sizes what's in pixels to match"""
+
+    def test_windows_is_told_before_the_window_opens(self):
+        import ctypes
+        from unittest import mock
+        import plateshift.gui as gui
+        calls = []
+
+        class Shcore:
+            def SetProcessDpiAwareness(self, value):
+                calls.append(value)
+                return 0
+        with mock.patch.object(gui.sys, "platform", "win32"), \
+                mock.patch.object(ctypes, "OleDLL", lambda name: calls.append(name) or Shcore(), create=True):
+            self.assertTrue(gui.make_dpi_aware())
+        self.assertEqual(calls, ["shcore", 1])   # the screen's own scale, as idle does
+        with mock.patch.object(gui.sys, "platform", "darwin"):
+            self.assertFalse(gui.make_dpi_aware())   # macos and linux scale tk themselves
+        # before any window: windows only takes it before the first one
+        order = []
+        with mock.patch.object(gui, "make_dpi_aware", lambda: order.append("told")), \
+                mock.patch.object(gui.tk, "Tk", lambda: order.append("window") or (_ for _ in ()).throw(
+                    RuntimeError("no window in a test"))):
+            with self.assertRaises(RuntimeError):
+                gui.main([])
+        self.assertEqual(order, ["told", "window"])
+
+    def test_scale_from_the_screens_dots_per_inch(self):
+        from unittest import mock
+        import plateshift.gui as gui
+
+        class Root:
+            def __init__(self, dpi):
+                self.dpi = dpi
+
+            def winfo_fpixels(self, distance):
+                return self.dpi if distance == "1i" else 0.0
+        with mock.patch.object(gui.sys, "platform", "win32"):
+            self.assertEqual(gui.screen_scale(Root(96.0)), 1.0)
+            self.assertEqual(gui.screen_scale(Root(144.0)), 1.5)
+            self.assertEqual(gui.screen_scale(Root(192.0)), 2.0)
+            self.assertEqual(gui.screen_scale(Root(72.0)), 1.0)    # never smaller than designed
+        with mock.patch.object(gui.sys, "platform", "darwin"):
+            self.assertEqual(gui.screen_scale(Root(144.0)), 1.0)   # tk on a mac counts in points
 
 
 if __name__ == "__main__":
