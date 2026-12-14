@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -56,16 +59,17 @@ def _seconds(text: str) -> int:
     return total
 
 
-def run(slicer, project: Path, timeout: int = 900, keep: Path | None = None) -> SliceResult:
+def run(slicer, project: Path, timeout: int = 900, keep: Path | None = None, stop=None) -> SliceResult:
     """slicer: a slicers.Slicer, or the path of a slicer's program. keep: a folder to
-    keep the g-code in (plate_1.gcode…), for sending to a printer. never raises"""
+    keep the g-code in (plate_1.gcode…), for sending to a printer. stop: a
+    threading.Event; set, the slicer is ended at once ("stopped"). never raises"""
     try:
-        return _run(slicer, project, timeout, keep)
+        return _run(slicer, project, timeout, keep, stop)
     except Exception as exc:
         return SliceResult(False, error=f"{type(exc).__name__}: {exc}")
 
 
-def _run(slicer, project: Path, timeout: int, keep: Path | None = None) -> SliceResult:
+def _run(slicer, project: Path, timeout: int, keep: Path | None = None, stop=None) -> SliceResult:
     command = slicer.command if hasattr(slicer, "command") else (lambda *a: [str(slicer), *a])
     # flatpak apps can't see the system /tmp, so on linux work under ~/.cache
     base = None
@@ -74,22 +78,33 @@ def _run(slicer, project: Path, timeout: int, keep: Path | None = None) -> Slice
         base.mkdir(parents=True, exist_ok=True)
     # a slicer child process can still hold its log open after a timeout
     with tempfile.TemporaryDirectory(prefix="plateshift-", dir=base, ignore_cleanup_errors=True) as out:
-        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        how: dict = {"cwd": out, "env": outside_env()}   # cwd: the slicer drops a log file wherever it's started
+        if sys.platform == "win32":
+            how["creationflags"] = subprocess.CREATE_NO_WINDOW
+        else:
+            how["start_new_session"] = True   # a group of its own: stopping ends its helpers too
         try:
-            # cwd: the slicer drops a log file wherever it's started
-            proc = subprocess.run(command("--slice", "0", "--outputdir", out, str(Path(project).resolve())),
-                                  capture_output=True, text=True, errors="replace",
-                                  timeout=timeout, creationflags=flags, cwd=out, env=outside_env())
-        except subprocess.TimeoutExpired:
-            return SliceResult(False, error=f"gave up after {timeout // 60} minutes")
+            proc = subprocess.Popen(command("--slice", "0", "--outputdir", out, str(Path(project).resolve())),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                    **how)
         except OSError as exc:
             return SliceResult(False, error=str(exc))
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                stdout, stderr = proc.communicate(timeout=0.25)   # asked again, nothing is lost
+                break
+            except subprocess.TimeoutExpired:
+                stopped = stop is not None and stop.is_set()
+                if stopped or time.monotonic() > end:
+                    _end(proc)
+                    return SliceResult(False, error="stopped" if stopped else f"gave up after {timeout // 60} minutes")
         files = sorted(Path(out).glob("*.gcode"))
         if proc.returncode != 0 or not files:
             # orca writes the reason for refusing a plate to this log, not its output
             log = Path(out) / "00000.log"
             reason = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
-            return SliceResult(False, error=_why(reason + "\n" + proc.stdout + proc.stderr))
+            return SliceResult(False, error=_why(reason + "\n" + stdout + stderr))
         result = SliceResult(True, plates=len(files))
         if keep is not None:
             keep = Path(keep)
@@ -110,6 +125,47 @@ def _run(slicer, project: Path, timeout: int, keep: Path | None = None) -> Slice
                     elif (m := _EACH.match(line)):
                         _add(result.grams_each, m.group(1))
         return result
+
+
+def _end(proc: subprocess.Popen) -> None:
+    """end the slicer and whatever it started (its own helper processes)"""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW, check=False)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.communicate(timeout=10)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
+
+
+def _running(pid: int) -> bool:
+    """whether a process is still there"""
+    if sys.platform == "win32":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000 | 0x00100000, False, pid)   # query, and wait on it
+        if not handle:
+            return False
+        try:
+            return kernel32.WaitForSingleObject(handle, 0) == 0x102   # timed out waiting: still running
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def _add(totals: list[float], text: str) -> None:

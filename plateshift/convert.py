@@ -117,6 +117,50 @@ class ConversionError(Exception):
     pass
 
 
+# what a warning says would help, for a front end to offer it
+SPLIT = "split"   # converting one file per plate keeps every colour
+
+
+class Problem(str):
+    """a warning: words to show, and a code saying what would help ("" if nothing in particular)"""
+    code: str
+
+    def __new__(cls, text: str, code: str = ""):
+        made = super().__new__(cls, text)
+        made.code = code
+        return made
+
+
+class Warnings(list):
+    """a report's warnings: plain text put in becomes a Problem with no code, so every
+    one has a code to look at"""
+
+    def append(self, item) -> None:
+        super().append(item if isinstance(item, Problem) else Problem(str(item)))
+
+    def extend(self, items) -> None:
+        super().extend(i if isinstance(i, Problem) else Problem(str(i)) for i in items)
+
+    def __iadd__(self, items):
+        self.extend(items)
+        return self
+
+
+@dataclass
+class ConvertOptions:
+    """how to convert, the same from the window, the command line and the tests"""
+    overrides: dict[int, str] = field(default_factory=dict)   # toolhead -> filament preset
+    merge: list[int] | None = None          # toolhead per source colour (default: the plan's)
+    plan: Plan | None = None                # worked out already by analyse()
+    colours: dict[int, str] = field(default_factory=dict)     # toolhead -> #RRGGBB shown
+    process: str | None = None              # a print profile instead of the closest system one
+    keep_design: bool = False               # and the designer's choices still over it
+    keep_speeds: bool = False               # the designer's speeds, no faster than the printer
+    plates: list[int] | None = None         # plate numbers (from 1) to keep; default all
+    prices: dict[str, float] = field(default_factory=dict)    # filament preset -> price per kg
+    pause_swaps: bool = False               # pause to swap spools rather than merge colours
+
+
 # anything a damaged or unusual file can make the parsing code raise
 _PARSE_ERRORS = (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError,
                  ET.ParseError, UnicodeDecodeError, zipfile.BadZipFile, zlib.error,
@@ -202,7 +246,7 @@ class Report:
     plates: list[int] = field(default_factory=list)   # plates kept, when not all of them
     prices: dict[int, float] = field(default_factory=dict)   # slot -> filament price per kg
     plate_count: int = 0
-    warnings: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=Warnings)   # each a Problem
     extra: list[str] = field(default_factory=list)
     pauses: list = field(default_factory=list)   # heights.Pause, to swap a spool
     # (plate, slot, source filament): a slot that starts a plate with another colour
@@ -2375,28 +2419,20 @@ def _check_colours(colours: dict[int, str] | None) -> dict[int, str]:
 
 
 def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
-            overrides: dict[int, str] | None = None, merge: list[int] | None = None,
-            plan: Plan | None = None, colours: dict[int, str] | None = None,
-            process: str | None = None, keep_design: bool = False,
-            plates: list[int] | None = None, prices: dict[str, float] | None = None,
-            pause_swaps: bool = False, keep_speeds: bool = False) -> Report:
-    """write `output`, the project in `source` set up for `target`.
-    merge: toolhead per source colour (default: the plan's). overrides: toolhead
-    -> preset name. colours: toolhead -> #RRGGBB to show instead of the designer's.
-    process: a print profile to use instead of the closest system one; then
-    keep_design says whether the designer's layer height, walls, infill, supports
-    and so on still go over it. plates: the plate numbers (from 1) to keep; the
-    rest are left out and the kept ones renumbered. default: all of them.
-    prices: filament preset -> price per kg, put over the presets' own prices.
-    pause_swaps: colours sharing a toolhead that never print at the same height get
-    a pause between them to swap the spool, instead of printing in one filament.
-    keep_speeds: the designer's print speeds instead of the printer's profile's, no
-    faster than the printer goes.
+            options: ConvertOptions | None = None, **given) -> Report:
+    """write `output`, the project in `source` set up for `target`, as `options` say
+    (see ConvertOptions; keywords change single ones, as in convert(..., merge=[1, 1, 2])).
+    plates: the rest are left out and the kept ones renumbered. pause_swaps: colours
+    sharing a toolhead that never print at the same height get a pause between them to
+    swap the spool, instead of printing in one filament.
     Every problem with the file comes back as a ConversionError."""
+    o = dataclasses.replace(options or ConvertOptions(), **given)   # a mistyped name: TypeError
+    overrides, merge, plan, process, plates = o.overrides, o.merge, o.plan, o.process, o.plates
+    keep_design, keep_speeds, prices, pause_swaps = o.keep_design, o.keep_speeds, o.prices, o.pause_swaps
     source, output = Path(source), Path(output)
     if source.resolve() == output.resolve():
         raise ConversionError("The output would overwrite the original file.")
-    colours = _check_colours(colours)
+    colours = _check_colours(o.colours)
     with _plain_errors(source.name), _open(source) as zin:
         src = _read_project(zin, source.name)
         if src.get("printer_settings_id") == target.machine:
@@ -2430,9 +2466,10 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         try:
             if not found and _split_would_keep(plan, zin, src, together, target.toolheads):
                 word = target.slot_word.lower()
-                job.report.warnings.append(
+                job.report.warnings.append(Problem(
                     f"colours were merged to fit {target.toolheads} {word}s, but every plate prints "
-                    f"{target.toolheads} colours or fewer on its own: convert one file per plate to keep every colour")
+                    f"{target.toolheads} colours or fewer on its own: convert one file per plate to keep every colour",
+                    SPLIT))
         except (ValueError, KeyError, IndexError, ET.ParseError):
             pass   # only a hint
         if target.toolheads == 1 and len(plan.filaments) > 1 and not found and not job.report.loads:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 import sys
@@ -34,6 +35,12 @@ FOUR = Target("four", "Four heads", "Testvendor", MACHINE, "0.20mm Standard @T",
 ONE = Target("one", "One head", "Testvendor", MACHINE, "0.20mm Standard @T", 1, "One")
 CREALITY = Target("cfs", "Slots", "Testvendor", MACHINE, "0.20mm Standard @T", 4, "Slots",
                   slicers=("Creality Print", "OrcaSlicer"), slot="Slot")
+
+
+def made(output: Path, target, **kw):
+    """a copy as a run leaves it, for the results and send windows"""
+    from plateshift.pipeline import FileResult
+    return FileResult(output.with_name("project.3mf"), target, output=output, **kw)
 
 
 @unittest.skipUnless(HAVE_TK, "needs Tk and a display")
@@ -133,9 +140,10 @@ class WindowTests(unittest.TestCase):
         saved = json.loads((self.tmp / "settings.json").read_text())
         self.assertTrue(saved["keep_speeds"])
         asked = []
-        real = self.gui.convert
-        self.gui.convert = lambda *a, **kw: asked.append(kw.get("keep_speeds")) or real(*a, **kw)
-        self.addCleanup(setattr, self.gui, "convert", real)
+        pipeline = self.gui.pipeline
+        real = pipeline.convert
+        pipeline.convert = lambda *a, **kw: asked.append(a[4].keep_speeds) or real(*a, **kw)
+        self.addCleanup(setattr, pipeline, "convert", real)
         app.handle_files([self.six_colours()])
         self.wait(self.panel_ready)
         app.convert_plan()
@@ -627,13 +635,15 @@ class WindowTests(unittest.TestCase):
         app.prices[app.head_preset(1)] = 20.0
         app.tester = type("Fake", (), {"label": "Fake slicer"})()
         app.check.set(True)
-        real = self.gui.test_slice
-        self.gui.test_slice = lambda slicer, out, keep=None: SliceResult(True, 1, 600, 50.0, grams_each=[50.0])
+        slicing = self.gui.pipeline.testslice
+        real = slicing.run
+        slicing.run = lambda slicer, out, keep=None, stop=None: SliceResult(True, 1, 600, 50.0,
+                                                                          grams_each=[50.0])
         try:
             app.convert_plan()
             self.wait(lambda: not app.busy and app.last_output is not None)
         finally:
-            self.gui.test_slice = real
+            slicing.run = real
         self.assertIn("Filament cost: $1.00", self.log())
         self.assertIn("Toolhead 1: 50.0 g at $20.00/kg = $1.00", self.log())
         # and the results window sums it up
@@ -781,6 +791,21 @@ class WindowTests(unittest.TestCase):
         self.assertNotIn(str(app.status), [str(w) for w in app.convert_page.winfo_children()])
         self.assertFalse(str(app.status).startswith(str(app.tabs)))
 
+    def test_background_work_answers_on_the_windows_thread(self):
+        import threading
+        app = self.app
+        got, threads = [], []
+        app.background(lambda: threads.append(threading.current_thread()) or 42,
+                       done=lambda value: got.append((value, threading.current_thread())))
+        self.wait(lambda: got)
+        self.assertEqual(got[0], (42, threading.main_thread()))
+        self.assertIsNot(threads[0], threading.main_thread())
+        # a problem comes back too, the exception itself
+        failed = []
+        app.background(lambda: 1 / 0, failed=failed.append)
+        self.wait(lambda: failed)
+        self.assertIsInstance(failed[0], ZeroDivisionError)
+
     def test_a_new_file_shows_on_the_convert_tab(self):
         # converting opens the log; a file dropped, opened with PlateShift or just downloaded
         # after that must bring its colour panel into view, not build it behind the log
@@ -835,18 +860,19 @@ class WindowTests(unittest.TestCase):
         app.printer.set(FOUR.label)
         sliced, sent = [], []
 
-        def test_slice(slicer, out, keep=None):
+        def test_slice(slicer, out, keep=None, stop=None):
             sliced.append(Path(out))
             g = Path(keep) / "plate_1.gcode"
             g.write_text("G28\n; filament_colour = #FF0000\n; filament_type = PLA\n")
             return SliceResult(True, 1, 600, 50.0, gcode=[g], grams_each=[50.0])
-        saved = (self.gui.test_slice, self.gui.sendprint.send)
-        self.gui.test_slice = test_slice
+        slicing = self.gui.pipeline.testslice
+        saved = (self.gui.test_slice, slicing.run, self.gui.sendprint.send)
+        self.gui.test_slice = slicing.run = test_slice
         self.gui.sendprint.send = lambda conn, path, start, colours, materials: (
             sent.append(path.name) or sendprint.Sent(conn.host, path.name, start))
 
         def restore():
-            self.gui.test_slice, self.gui.sendprint.send = saved
+            self.gui.test_slice, slicing.run, self.gui.sendprint.send = saved
         self.addCleanup(restore)
         app.tester = type("Fake", (), {"label": "Fake slicer"})()
         app.slicer_for_testing = lambda target: app.tester
@@ -857,11 +883,11 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: not app.busy and app.last_output is not None)
         out = app.last_output
         self.assertEqual(sliced, [out])
-        self.assertEqual(app.results[0]["sliced"], testslice.stamp(out))   # what was sliced, when
+        self.assertEqual(app.results[0].sliced, testslice.stamp(out))   # what was sliced, when
 
         k1 = Target("k1", "Creality Test", "Creality", MACHINE, "0.20mm Standard @T", 1, "K1")
         app.settings["printer_hosts"] = {"k1": {"host": "192.168.1.50"}}
-        item = dict(app.results[0], target=k1)
+        item = dataclasses.replace(app.results[0], target=k1)
 
         def send():
             app.send_dialog(item)
@@ -1280,7 +1306,7 @@ class WindowTests(unittest.TestCase):
         self.addCleanup(setattr, self.gui.sendprint, "send", real)
         switched = []
         app.after_send = lambda: switched.append(1)
-        app.send_dialog({"output": self.tmp / "Robot - K1.3mf", "target": target, "gcode": [gcode]})
+        app.send_dialog(made(self.tmp / "Robot - K1.3mf", target, gcode=[gcode]))
         v = app.send_vars
         self.assertFalse(v["start"].get())       # never starts unless asked
         v["send"]()                              # no address yet
@@ -1299,7 +1325,7 @@ class WindowTests(unittest.TestCase):
         saved = json.loads((self.tmp / "settings.json").read_text())
         self.assertEqual(saved["printer_hosts"]["k1"], {"host": "192.168.1.50"})
         # and the address is offered next time
-        app.send_dialog({"output": self.tmp / "Robot - K1.3mf", "target": target, "gcode": [gcode]})
+        app.send_dialog(made(self.tmp / "Robot - K1.3mf", target, gcode=[gcode]))
         self.assertEqual(app.send_vars["host"].get(), "192.168.1.50")
         # the camera opens in the browser for a K1
         opened = []
@@ -1343,7 +1369,7 @@ class WindowTests(unittest.TestCase):
             self.gui.test_slice, app.slicer_for_testing, self.gui.sendprint.send = saved
         self.addCleanup(restore)
         app.settings["printer_hosts"] = {"k1": {"host": "192.168.1.50"}}
-        item = {"output": self.tmp / "Robot - K1.3mf", "target": target, "gcode": [self.tmp / "gone" / "plate_1.gcode"]}
+        item = made(self.tmp / "Robot - K1.3mf", target, gcode=[self.tmp / "gone" / "plate_1.gcode"])
         app.send_dialog(item)
         v = app.send_vars
         v["send"]()
@@ -1359,8 +1385,7 @@ class WindowTests(unittest.TestCase):
         for n in (1, 2, 3):
             g = self.tmp / f"p{n}.gcode"
             g.write_text("G28\n; filament_colour = #FF0000\n; filament_type = PLA\n")
-            items.append({"output": self.tmp / f"Robot - plate {n} - K1.3mf", "target": target, "gcode": [g],
-                          "name": f"Robot - plate {n} - K1.3mf", "changes": []})
+            items.append(made(self.tmp / f"Robot - plate {n} - K1.3mf", target, gcode=[g]))
         app.settings["printer_hosts"] = {"k1": {"host": "192.168.1.50"}}
         calls = []
         real = self.gui.sendprint.send
@@ -1389,8 +1414,7 @@ class WindowTests(unittest.TestCase):
         calls.clear()
         g2 = self.tmp / "q2.gcode"
         g2.write_text("G28\n")
-        app.send_dialog({"output": self.tmp / "Robot - K1.3mf", "target": target,
-                         "gcode": [items[0]["gcode"][0], g2]})
+        app.send_dialog(made(self.tmp / "Robot - K1.3mf", target, gcode=[items[0].gcode[0], g2]))
         v = app.send_vars
         v["every"].set(True)
         v["send"]()
@@ -1400,8 +1424,10 @@ class WindowTests(unittest.TestCase):
     def test_results_window_has_buttons_for_each_file(self):
         app = self.app
         target = Target("k1", "Creality Test", "Creality", MACHINE, "0.20mm Standard @T", 1, "K1")
-        app.results = [{"name": f"Robot - plate {n} - K1.3mf", "output": self.tmp / f"Robot - plate {n} - K1.3mf",
-                        "target": target, "warnings": [], "changes": [("x", "kept", "1", "1")]} for n in (1, 2)]
+        from plateshift.convert import Report
+        app.results = [made(self.tmp / f"Robot - plate {n} - K1.3mf", target,
+                            report=Report(self.tmp / "Robot.3mf", self.tmp / f"Robot - plate {n} - K1.3mf", "", "",
+                                          changes=[("x", "kept", "1", "1")])) for n in (1, 2)]
         app.last_output = self.tmp / "Robot - plate 2 - K1.3mf"
         app.show_results("✓ Done: all 2 files converted", True)
         buttons = []
@@ -1423,24 +1449,27 @@ class WindowTests(unittest.TestCase):
         self.gui.sendprint.flash_studio_printers = lambda: [
             {"serial": "SN1", "check_code": "abcd1234", "name": "Creator 5 Pro", "host": ""}]
         self.addCleanup(setattr, self.gui.sendprint, "flash_studio_printers", real)
-        app.send_dialog({"output": self.tmp / "Robot - C5P.3mf", "target": target, "gcode": []})
+        app.send_dialog(made(self.tmp / "Robot - C5P.3mf", target))
         v = app.send_vars
         self.assertEqual((v["serial"].get(), v["check"].get(), v["host"].get()), ("SN1", "abcd1234", ""))
         # what you saved yourself wins
         app.settings["printer_hosts"] = {"ffc5p": {"host": "10.0.0.5", "serial": "MINE", "check_code": "mine1234"}}
-        app.send_dialog({"output": self.tmp / "Robot - C5P.3mf", "target": target, "gcode": []})
+        app.send_dialog(made(self.tmp / "Robot - C5P.3mf", target))
         v = app.send_vars
         self.assertEqual((v["serial"].get(), v["host"].get()), ("MINE", "10.0.0.5"))
 
     def test_result_lines(self):
         from plateshift.testslice import SliceResult
         lines = self.gui.App.result_lines
-        self.assertEqual(lines({"name": "a", "error": "bad zip"})[0][0], "Not converted: bad zip")
-        self.assertEqual(lines({"name": "a", "warnings": []})[0][0], "Converted (not test sliced)")
-        failed = lines({"name": "a", "slice": SliceResult(False, error="tower clash"), "warnings": []})
+        from plateshift.pipeline import FileResult
+        a = self.tmp / "a.3mf"
+        self.assertEqual(lines(FileResult(a, FOUR, error="bad zip"))[0][0], "Not converted: bad zip")
+        self.assertEqual(lines(FileResult(a, FOUR, stopped=True))[0][0], "Not converted: stopped before it")
+        self.assertEqual(lines(made(a, FOUR))[0][0], "Converted (not test sliced)")
+        failed = lines(made(a, FOUR, slice=SliceResult(False, error="tower clash")))
         self.assertEqual(failed[0][0], "Test slice failed: tower clash")
-        ok = lines({"name": "a", "slice": SliceResult(True, 2, 7500, 53.2), "cost": (1.25, 1), "currency": "R",
-                    "warnings": ["w1", "w2", "w3", "w4", "w5"]})
+        ok = lines(made(a, FOUR, slice=SliceResult(True, 2, 7500, 53.2), cost=(1.25, 1), currency="R",
+                        notes=["w1", "w2", "w3", "w4", "w5"]))
         self.assertEqual(ok[0][0], "2 h 5 min  ·  53 g  ·  2 plates  ·  R 1.25 so far")
         self.assertIn("1 filament without a price", ok[1][0])
         self.assertEqual(ok[-1][0], "⚠ and 2 more in the log")
@@ -1537,7 +1566,7 @@ class WindowTests(unittest.TestCase):
 
         # in a batch, one file failing oddly doesn't stop the next
         good = write_project(self.tmp / "good.3mf", bambu_settings(), [[(128, 128)]])
-        real_convert = self.gui.convert
+        real_convert = self.gui.pipeline.convert
         calls = []
 
         def flaky(source, *a, **k):
@@ -1545,12 +1574,12 @@ class WindowTests(unittest.TestCase):
             if source.name == "six.3mf":
                 raise RuntimeError("boom")
             return real_convert(source, *a, **k)
-        self.gui.convert = flaky
+        self.gui.pipeline.convert = flaky
         try:
             app.handle_files([self.six_colours(), good])
             self.wait(lambda: not app.busy and len(calls) == 2 and "Done" in app.status.cget("text"))
         finally:
-            self.gui.convert = real_convert
+            self.gui.pipeline.convert = real_convert
         self.assertTrue((self.tmp / "good - Four.3mf").exists())
         self.assertIn("1 converted, 1 not converted", app.status.cget("text"))
 

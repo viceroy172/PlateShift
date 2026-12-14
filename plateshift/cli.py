@@ -2,17 +2,17 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
 from pathlib import Path
 
-from . import REPO_URL, __version__, changes, inputs, loadsheet
-from .convert import (ConversionError, analyse, convert, default_output, parse_plates, plate_names,
-                      plate_output, process_choices, swap_layout, unique_output)
+from . import REPO_URL, __version__, changes, inputs, pipeline
+from .convert import (SPLIT, ConversionError, ConvertOptions, analyse, parse_plates, plate_names, process_choices,
+                      swap_layout, unique_output)
 from .price import cost_lines, parse_price, regional_currency
 from .printers import BY_KEY, TARGETS
 from .profiles import ProfileLibrary, locate, user_preset_dirs
 from .slicers import CAN_TEST, find_slicers, test_slicer
-from .testslice import run as test_slice
 
 
 def _parse_override(text: str) -> tuple[int, str]:
@@ -170,23 +170,40 @@ def _inspect(path: Path, target, lib) -> int:
     return 0
 
 
-def _output_for(source: Path, args, target) -> Path:
-    if args.output and args.output.suffix.lower() == ".3mf":
-        return args.output
-    if args.output:
-        return args.output / default_output(source, target).name
-    return default_output(source, target)
+class _Printed(pipeline.Events):
+    """a run, said on the command line: what each copy is, problems on stderr"""
 
+    def __init__(self, args):
+        self.args = args
+        self._currency = None
 
-def _jobs(source: Path, args, target) -> list[tuple[list[int] | None, Path]]:
-    """(plates, output) for each file to write from source"""
-    output = _output_for(source, args, target)
-    if args.split:
-        numbers = args.plates or range(1, len(plate_names(source)) + 1)
-        jobs = [([n], plate_output(output, n)) for n in numbers]
-    else:
-        jobs = [(args.plates, output)]
-    return [(plates, out if args.overwrite else unique_output(out)) for plates, out in jobs]
+    def currency(self) -> str:
+        if self._currency is None:
+            self._currency = self.args.currency or regional_currency()
+        return self._currency
+
+    def failed(self, result) -> None:
+        _err(f"{result.source.name}: {result.error}")
+
+    def converted(self, result) -> None:
+        print("\n".join(result.report.lines()))
+        if any(w.code == SPLIT for w in result.report.warnings):
+            print("  (one file per plate: add --split)")
+        if self.args.changes:
+            print("\n".join(f"  {line}" for line in changes.lines(result.changes)))
+        else:
+            print(f"  {changes.summary(result.changes)} (list them with --changes)")
+        if result.sheet:
+            print(f"  Load sheet: {result.sheet}")
+        for note in result.notes:
+            print(f"  Warning: {note}")
+
+    def sliced(self, result) -> None:
+        print(f"  {result.slice.line()}")
+        report = result.report
+        for line in cost_lines(result.slice.grams_each, report.slots, report.prices, self.currency(),
+                               report.slot_word, hint='add --price "PRESET=PRICE"'):
+            print(f"  {line}")
 
 
 def _convert(args, target, lib) -> int:
@@ -213,10 +230,18 @@ def _convert(args, target, lib) -> int:
              f"List them with: plateshift processes --printer {target.key}")
         return 2
 
+    one_file = args.output if args.output and args.output.suffix.lower() == ".3mf" else None
+    base = pipeline.Job(
+        target, lib,
+        ConvertOptions(overrides=dict(args.filament), colours=dict(args.colour), process=args.process,
+                       keep_design=args.keep_design, keep_speeds=args.keep_speeds, plates=args.plates,
+                       prices=dict(args.price), pause_swaps=args.pause_swap),
+        split=args.split, folder=args.output if one_file is None else None,
+        overwrite=args.overwrite, load_sheet=args.load_sheet, tester=tester)
+    told = _Printed(args)
     failures = 0
     for source in args.files:
         try:
-            jobs = _jobs(source, args, target)
             plan = analyse(source, target, lib)
             merge = None
             if args.pause_swap and not args.merge:
@@ -231,40 +256,12 @@ def _convert(args, target, lib) -> int:
             failures += 1
             _err(f"{source.name}: {exc}")
             continue
-        for plates, output in jobs:
-            try:
-                report = convert(source, output, target, lib, dict(args.filament), merge=merge, plan=plan,
-                                 colours=dict(args.colour), process=args.process,
-                                 keep_design=args.keep_design, plates=plates, prices=dict(args.price),
-                                 pause_swaps=args.pause_swap, keep_speeds=args.keep_speeds)
-            except ConversionError as exc:
-                failures += 1
-                _err(f"{source.name}: {exc}")
-                break  # the same problem would stop every plate
-            except Exception as exc:  # one bad file mustn't stop the rest of a batch
-                failures += 1
-                _err(f"{source.name}: unexpected problem ({type(exc).__name__}: {exc}). Please report this.")
-                break
-            print("\n".join(report.lines()))
-            if any("one file per plate to keep every colour" in w for w in report.warnings):
-                print("  (one file per plate: add --split)")
-            if args.changes:
-                print("\n".join(f"  {line}" for line in changes.lines(report.changes)))
-            else:
-                print(f"  {changes.summary(report.changes)} (list them with --changes)")
-            sheet = loadsheet.write(report) if args.load_sheet else None
-            if sheet:
-                print(f"  Load sheet: {sheet}")
-            if tester:
-                result = test_slice(tester, output)
-                print(f"  {result.line()}")
-                failures += not result.ok
-                if sheet and result.ok:
-                    loadsheet.write(report, result.grams_each)
-                for line in cost_lines(result.grams_each, report.slots, report.prices,
-                                       args.currency or regional_currency(), report.slot_word,
-                                       hint='add --price "PRESET=PRICE"'):
-                    print(f"  {line}")
+        outputs = {}
+        if one_file is not None:   # -o file.3mf: that name, kept apart from an earlier one unless --overwrite
+            outputs[source] = one_file if args.split or args.overwrite else unique_output(one_file)
+        job = dataclasses.replace(base, options=dataclasses.replace(base.options, plan=plan, merge=merge),
+                                  outputs=outputs)
+        failures += sum(not r.ok for r in pipeline.run_file(source, job, told))
     return 1 if failures else 0
 
 

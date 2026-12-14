@@ -30,6 +30,53 @@ class WhyTests(unittest.TestCase):
         self.assertEqual(_why(""), "no output")
 
 
+class StopTests(unittest.TestCase):
+    """a test slice can take minutes: stopping ends it at once, slicer and all"""
+
+    def test_stopping_ends_the_slicer_and_what_it_started(self):
+        import shutil
+        import tempfile
+        import threading
+        import time
+        from plateshift import testslice
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        child_pid = tmp / "child.pid"
+        # a slicer that starts a helper of its own, then takes forever
+        script = (f"import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', "
+                  f"'import time; time.sleep(60)']); open(r'{child_pid}', 'w').write(str(p.pid)); time.sleep(60)")
+
+        class Slow:
+            label = "Slow slicer"
+
+            def command(self, *args):
+                return [sys.executable, "-c", script]
+        project = tmp / "x.3mf"
+        project.write_bytes(b"")
+        stop = threading.Event()
+        threading.Timer(1.5, stop.set).start()
+        start = time.monotonic()
+        result = testslice.run(Slow(), project, timeout=60, stop=stop)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, "stopped")
+        # the helper went too: nothing left running
+        pid = int(child_pid.read_text())
+        time.sleep(0.5)
+        self.assertFalse(testslice._running(pid), "the slicer's helper is still running")
+
+    def test_not_stopped_runs_to_the_end(self):
+        import threading
+        from plateshift import testslice
+
+        class Quick:
+            def command(self, *args):
+                return [sys.executable, "-c", "print('done')"]
+        result = testslice.run(Quick(), Path(__file__), timeout=60, stop=threading.Event())
+        self.assertFalse(result.ok)   # no g-code from that one, but it wasn't stopped
+        self.assertNotEqual(result.error, "stopped")
+
+
 class ResultTests(unittest.TestCase):
     def test_time_and_weight(self):
         self.assertEqual(_seconds("1d 2h 3m 4s"), 93784)

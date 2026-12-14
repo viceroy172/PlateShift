@@ -19,12 +19,12 @@ from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
 from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, dock, inputs, instance, integration,
-               loadsheet, notify, scratch, screen, sendprint, typeahead, updates)
+               notify, pipeline, scratch, screen, sendprint, typeahead, updates)
 from .icon_data import ICONS
-from .price import cost_lines, filament_total, money, parse_price, regional_currency
-from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, mix_slicer,
-                      needed, plate_names, plan_for_plates, plate_output, plate_previews, process_choices,
-                      split_keeps_colours, suggest, swap_layout, unique_output)
+from .price import cost_lines, money, parse_price, regional_currency
+from .convert import (ConvertOptions, _family, analyse, default_output, lead_colour, mix_slicer, needed,
+                      plate_names, plan_for_plates, plate_previews, process_choices, split_keeps_colours, suggest,
+                      swap_layout, unique_output)
 from .printers import TARGETS
 from .profiles import ProfileLibrary, locate, user_preset_dirs
 from .slicers import CAN_TEST, Slicer, find_slicers, open_in, test_slicer
@@ -148,10 +148,42 @@ def camera_zoom(scale: float) -> int:
     return max(1, int(scale))
 
 
-def _explain(exc: Exception) -> str:
-    if isinstance(exc, (ConversionError, OSError)):
-        return str(exc)
-    return f"unexpected problem ({type(exc).__name__}: {exc}). Please report this with the file."
+class _Told(pipeline.Events):
+    """a run, told in the window: the log, the status line and the progress bar, all
+    through app.later, as the run is on another thread"""
+
+    def __init__(self, app):
+        self.app = app
+        self.steps = 0
+
+    def converting(self, source, number, total):
+        self.app.set_status(f"Converting {number} of {total}: {source.name}…")
+
+    def converted(self, result):
+        lines = result.report.lines() + [f"  {changes.summary(result.changes)}"]
+        self.app.write(f"✓ {lines[0]}", "ok")
+        self.app.write("\n".join(lines[1:]))
+
+    def failed(self, result):
+        self.app.write(f"✗ {result.source.name}: not converted", "fail")
+        self.app.write(f"  {result.error}\n")
+
+    def slicing(self, result, slicer):
+        self.app.set_status(f"Test slicing {result.output.name} in {slicer.label}…")
+
+    def sliced(self, result):
+        s, report = result.slice, result.report
+        self.app.write(f"  {'✓' if s.ok else '✗'} {s.line()}", "ok" if s.ok else "fail")
+        for line in cost_lines(s.grams_each, report.slots, report.prices, result.currency, report.slot_word):
+            self.app.write(f"  {line}")
+
+    def done(self, result):
+        self.app.write("")
+
+    def step(self):
+        self.steps += 1
+        n = self.steps
+        self.app.later(lambda: self.app.progress.configure(value=n))
 
 
 def _model_name(target) -> str:
@@ -451,6 +483,26 @@ class App:
     def later(self, fn):
         self._calls.put(fn)
 
+    def background(self, work, done=None, failed=None) -> threading.Thread:
+        """work() on a thread of its own, then done(what it returned) or failed(the exception)
+        back on the window's thread. without failed, a problem goes where tk reports its own"""
+        def run():
+            try:
+                result = work()
+            except Exception as exc:
+                # bound now: python forgets `exc` once this block ends, before the call below runs
+                if failed is not None:
+                    self.later(lambda problem=exc: failed(problem))
+                else:
+                    self.later(lambda problem=exc: self.root.report_callback_exception(
+                        type(problem), problem, problem.__traceback__))
+                return
+            if done is not None:
+                self.later(lambda: done(result))
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread
+
     def drain(self):
         """run what the workers queued; one that fails mustn't stop the rest, or the
         camera and the printer's screen would freeze for good"""
@@ -628,7 +680,7 @@ class App:
                           plate_names(source))
             except Exception as exc:  # anything at all: the window must never stay busy
                 self.write(f"✗ {source.name}: not converted", "fail")
-                self.write(f"  {_explain(exc)}\n")
+                self.write(f"  {pipeline.explain(exc)}\n")
             finally:
                 self.later(lambda: self.after_prepare(*result))
 
@@ -1480,9 +1532,9 @@ class App:
     def send_dialog(self, items, chosen: int = 0, send_all: bool = False):
         """send converted files' g-code to the printer: one, started if asked, or all of them in turn.
         items: one result or several from the same run (a file per plate, or a batch)"""
-        items = [items] if isinstance(items, dict) else list(items)
+        items = [items] if isinstance(items, pipeline.FileResult) else list(items)
         item = items[min(chosen, len(items) - 1)]
-        target = item["target"]
+        target = item.target
         kind = sendprint.kind_for(target.vendor, target.key)
         old = getattr(self, "send_window", None)
         if old is not None and old.winfo_exists():
@@ -1493,7 +1545,7 @@ class App:
         win.transient(self.root)
         box = ttk.Frame(win, padding=16)
         box.pack(fill="both", expand=True)
-        heading = (f"{Path(item['output']).name} → {target.label}" if len(items) == 1
+        heading = (f"{item.output.name} → {target.label}" if len(items) == 1
                    else f"{len(items)} files → {target.label}")
         ttk.Label(box, text=heading, font=ui_font(10, "bold")).grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
@@ -1528,7 +1580,7 @@ class App:
                       text=("Filled in from Flash Studio, which has connected to this printer." if from_flash_studio
                             else "Both are on the printer's screen: the serial number under About, the check code "
                                  "where LAN mode is switched on.")).grid(row=row, column=1, sticky="w", padx=(8, 0))
-        names = [Path(i["output"]).name for i in items]
+        names = [i.output.name for i in items]
         which = tk.StringVar(value=names[items.index(item)])
         files_box = None
         if len(items) > 1:
@@ -1547,7 +1599,7 @@ class App:
             return items[names.index(which.get())] if which.get() in names else item
 
         def show_plates(*_):
-            count = len(current().get("gcode") or [])
+            count = len(current().gcode)
             plates.configure(values=[str(i) for i in range(1, count + 1)])
             if count > 1:
                 plate_label.grid(row=plate_row, column=0, sticky="w", pady=(6, 0))
@@ -1562,15 +1614,15 @@ class App:
         show_plates()
         start = tk.BooleanVar(value=False)
         every = tk.BooleanVar(value=False)
-        several = len(items) > 1 or len(item.get("gcode") or []) > 1
+        several = len(items) > 1 or len(item.gcode) > 1
         row += 1
         start_box = ttk.Checkbutton(box, variable=start, text="Start printing now")
         start_box.grid(row=row, column=0, columnspan=2, sticky="w", pady=(10, 0))
         if several:
             row += 1
             what = "file" if len(items) > 1 else "plate"
-            count = (sum(max(len(i.get("gcode") or []), 1) for i in items) if len(items) > 1
-                     else len(item.get("gcode") or []))
+            count = (sum(max(len(i.gcode), 1) for i in items) if len(items) > 1
+                     else len(item.gcode))
 
             def send_every(*_):
                 if every.get():
@@ -1639,12 +1691,12 @@ class App:
             else:
                 jobs = [(current(), int(plate.get() or 1))]
 
-            def gcode_for(it: dict) -> list:
-                files = list(it.get("gcode") or [])
-                out = Path(it["output"])
+            def gcode_for(it) -> list:
+                files = list(it.gcode)
+                out = it.output
                 # changed in the slicer and saved since its test slice: that g-code is out of date
                 now = project_stamp(out)
-                changed = it.get("sliced") is not None and now is not None and now != it["sliced"]
+                changed = it.sliced is not None and now is not None and now != it.sliced
                 if files and all(Path(f).is_file() for f in files) and not changed:
                     return files   # kept from the test slice (unless swept away since)
                 slicer = self.slicer_for_testing(target)
@@ -1656,8 +1708,8 @@ class App:
                 result = test_slice(slicer, out, keep=self.scratch("gcode"))
                 if not result.ok:
                     raise sendprint.SendError(f"{out.name} didn't slice: {result.error}")
-                it["gcode"], it["sliced"] = list(result.gcode), now
-                return it["gcode"]
+                it.gcode, it.sliced = list(result.gcode), now
+                return it.gcode
 
             def work():
                 sent_names, notes = [], []
@@ -1668,7 +1720,7 @@ class App:
                         numbers = [min(number, len(files))] if number else range(1, len(files) + 1)
                         uploads += [(it, n, files) for n in numbers]
                     for index, (it, number, files) in enumerate(uploads, start=1):
-                        out = Path(it["output"])
+                        out = it.output
                         name = out.stem + (f" - plate {number}" if len(files) > 1 else "") + ".gcode"
                         upload = self.scratch("send") / name
                         try:
@@ -1695,7 +1747,7 @@ class App:
                     self.write(text.replace("\n", "\n  "))
                     self.later(self.after_send)   # then watch it in the printer tab
                 except Exception as exc:  # anything: say so, never leave the window stuck
-                    problem = str(exc) if isinstance(exc, sendprint.SendError) else _explain(exc)
+                    problem = str(exc) if isinstance(exc, sendprint.SendError) else pipeline.explain(exc)
                     done = f" ({len(sent_names)} sent before it stopped)" if sent_names else ""
                     say(f"✗ {problem}{done}", FAIL_COLOUR)
                 finally:
@@ -2100,7 +2152,12 @@ class App:
             threading.Thread(target=app.close, daemon=True).start()
 
     def quit(self):
-        """closing PlateShift closes its camera window too"""
+        """closing PlateShift closes its camera window too, and stops a run part way: a test
+        slice would otherwise carry on in the background with nobody to see it"""
+        stop, worker = getattr(self, "stop", None), getattr(self, "run_thread", None)
+        if self.busy and stop is not None and worker is not None:
+            stop.set()
+            worker.join(timeout=5)
         self.screen_conn = None
         if self.cam_stream is not None:
             self.cam_stream.stop()
@@ -2537,9 +2594,13 @@ class App:
         # a plan is only valid for the printer it was made for
         target = target or self.target()
         testing = self.check.get() and self.tester is not None
-        process = self.chosen_process() if target.key == self.target().key else None
-        keep_design, keep_speeds = self.keep_design.get(), self.keep_speeds.get()
-        prices, currency = dict(self.prices), self.currency_symbol()
+        options = ConvertOptions(
+            overrides=overrides or {}, merge=merge, plan=plan if len(files) == 1 else None, colours=colours or {},
+            process=self.chosen_process() if target.key == self.target().key else None,
+            keep_design=self.keep_design.get(), keep_speeds=self.keep_speeds.get(), plates=plates,
+            prices=dict(self.prices), pause_swaps=pause_swaps)
+        tester = self.tester if testing else None
+        sheets, currency = self.settings.get("load_sheet", True), self.currency_symbol()
         self.run_files = list(files)
         self.set_busy(True)
         self.show_tab("log")   # watch it convert
@@ -2548,98 +2609,41 @@ class App:
         count = len(plates) if split and plates else len(files)
         self.progress.configure(maximum=count * (2 if testing else 1), value=0)
         self.set_status(f"Converting {len(files)} file(s)…")
+        stop = self.stop = threading.Event()   # set when plateshift closes part way
+        told = _Told(self)
 
         def work():
-            nonlocal target
-            converted, failed, slice_failed = [], [], []
-            self.results = []   # one summary per file, for the results window
-            step = 0
-            started = 0  # files begun, so a crash outside one knows which are left
+            results: list[pipeline.FileResult] = []
             try:
-                target, lib = self.library(target)
-                for number, source in enumerate(files, start=1):
-                    started = number
-                    self.set_status(f"Converting {number} of {len(files)}: {source.name}…")
-                    # batches never replace an earlier conversion; they keep both
-                    if split and plates:
-                        jobs = [([n], unique_output(plate_output(default_output(source, target), n)))
-                                for n in plates]
-                    else:
-                        jobs = [(plates, (outputs or {}).get(source)
-                                 or unique_output(default_output(source, target)))]
-                    for chosen, output in jobs:
-                        try:
-                            report = convert(source, output, target, lib, overrides or {},
-                                             merge=merge, plan=plan if len(files) == 1 else None,
-                                             colours=colours, process=process, keep_design=keep_design,
-                                             plates=chosen, prices=prices, pause_swaps=pause_swaps,
-                                             keep_speeds=keep_speeds)
-                        except Exception as exc:  # one bad file mustn't stop the rest
-                            failed.append(source)
-                            self.results.append({"name": source.name, "error": _explain(exc)})
-                            self.write(f"✗ {source.name}: not converted", "fail")
-                            self.write(f"  {_explain(exc)}\n")
-                            step += (2 if testing else 1) * len(jobs)
-                            self.later(lambda n=step: self.progress.configure(value=n))
-                            break  # the same problem would stop every plate
-                        converted.append(report.output)
-                        summary = {"name": report.output.name, "warnings": list(report.warnings),
-                                   "swaps": report.swap_lines(), "changes": list(report.changes)}
-                        summary["output"] = report.output
-                        summary["target"] = target
-                        if self.settings.get("load_sheet", True):
-                            try:
-                                summary["sheet"] = loadsheet.write(report)
-                            except OSError as exc:
-                                summary["warnings"].append(f"couldn't save the load sheet ({exc})")
-                        self.results.append(summary)
-                        lines = report.lines() + [f"  {changes.summary(report.changes)}"]
-                        self.write(f"✓ {lines[0]}", "ok")
-                        self.write("\n".join(lines[1:]))
-                        step += 1
-                        self.later(lambda n=step: self.progress.configure(value=n))
-                        if testing:
-                            self.set_status(f"Test slicing {output.name} in {self.tester.label}…")
-                            # the g-code is kept, so sending it to the printer needn't slice again,
-                            # unless the project is changed in the slicer after this
-                            summary["sliced"] = project_stamp(report.output)
-                            result = test_slice(self.tester, output,
-                                                keep=self.scratch("gcode"))
-                            summary["gcode"] = list(result.gcode)
-                            self.write(f"  {'✓' if result.ok else '✗'} {result.line()}",
-                                       "ok" if result.ok else "fail")
-                            if not result.ok:
-                                slice_failed.append(output)
-                            summary["slice"] = result
-                            if result.ok:
-                                summary["cost"] = filament_total(result.grams_each, report.prices)
-                                summary["currency"] = currency
-                                if summary.get("sheet"):
-                                    try:
-                                        loadsheet.write(report, result.grams_each)
-                                    except OSError:
-                                        pass  # the sheet without weights is still there
-                            for line in cost_lines(result.grams_each, report.slots, report.prices, currency,
-                                                   report.slot_word):
-                                self.write(f"  {line}")
-                            step += 1
-                            self.later(lambda n=step: self.progress.configure(value=n))
-                        self.write("")
+                located, lib = self.library(target)
+                job = pipeline.Job(located, lib, options, split=split, outputs=dict(outputs or {}),
+                                   load_sheet=sheets, tester=tester, keep=lambda: self.scratch("gcode"),
+                                   currency=currency)
+                results = pipeline.run(files, job, told, stop)
             except Exception as exc:  # no profiles, or something unexpected outside a file
-                failed.extend(f for f in files[max(started - 1, 0):] if f not in failed)
-                self.write(f"✗ {_explain(exc)}\n", "fail")
+                self.write(f"✗ {pipeline.explain(exc)}\n", "fail")
+                reached = {r.source for r in results}
+                results += [pipeline.FileResult(Path(f), target, error=pipeline.explain(exc))
+                            for f in files if Path(f) not in reached]
             finally:
-                self.later(lambda: self.finish(converted, failed, slice_failed))
+                self.later(lambda: self.finish(results))
 
-        threading.Thread(target=work, daemon=True).start()
+        self.run_thread = self.background(work)
 
-    def finish(self, converted: list[Path], failed: list[Path], slice_failed: list[Path]):
+    def finish(self, results: list):
         self.set_busy(False)
+        self.results = results   # one per copy made, or file that wasn't: for the results window
+        converted = [r.output for r in results if r.converted]
+        failed = [r.source for r in results if r.error]
+        slice_failed = [r.output for r in results if r.slice_failed]
         # what a problem report would need
         self.last_run = list(dict.fromkeys([*getattr(self, "run_files", []), *converted]))
         self.progress.configure(value=self.progress["maximum"])
-        ok = converted and not failed and not slice_failed
-        if ok:
+        ok = bool(converted) and not failed and not slice_failed
+        if any(r.stopped for r in results):
+            text = f"Stopped: {len(converted)} converted" if converted else "Stopped: nothing was converted"
+            ok = False
+        elif ok:
             text = (f"✓ Done: {converted[0].name} is ready" if len(converted) == 1
                     else f"✓ Done: all {len(converted)} files converted")
         elif converted and slice_failed and not failed:
@@ -2681,18 +2685,18 @@ class App:
         tk.Label(box, text=headline.split(", opening")[0], fg=OK_COLOUR if ok else FAIL_COLOUR,
                  font=ui_font(11, "bold"), wraplength=self.px(460), justify="left",
                  **({"bg": self.bg} if self.bg else {})).pack(anchor="w", pady=(0, 8))
-        sendable = [r for r in results if "output" in r and sendprint.kind_for(r["target"].vendor, r["target"].key)]
+        sendable = [r for r in results if r.converted and sendprint.kind_for(r.target.vendor, r.target.key)]
         shown = results[:8]
         for item in shown:
             row = ttk.Frame(box)
             row.pack(fill="x", anchor="w", pady=(4, 0))
-            failed = "error" in item or (item.get("slice") is not None and not item["slice"].ok)
+            failed = not item.ok
             mark = tk.Label(row, text="✗" if failed else "✓", fg=FAIL_COLOUR if failed else OK_COLOUR,
                             font=ui_font(10, "bold"), **({"bg": self.bg} if self.bg else {}))
             mark.pack(side="left", anchor="n")
             text = ttk.Frame(row)
             text.pack(side="left", padx=(6, 0), fill="x")
-            ttk.Label(text, text=item["name"], font=ui_font(10, "bold")).pack(anchor="w")
+            ttk.Label(text, text=item.name, font=ui_font(10, "bold")).pack(anchor="w")
             for line, colour in self.result_lines(item):
                 ttk.Label(text, text=line, foreground=colour, wraplength=self.px(430), justify="left").pack(anchor="w")
             if len(results) > 1:   # each file's own buttons; one file uses the ones at the bottom
@@ -2702,7 +2706,7 @@ class App:
                     ttk.Button(own, text="Send…", width=9,
                                command=lambda i=item: self.send_dialog(sendable, sendable.index(i))).pack(
                         side="right", padx=(4, 0))
-                if item.get("changes"):
+                if item.changes:
                     ttk.Button(own, text="Settings…", width=9,
                                command=lambda i=item: self.show_changes(i)).pack(side="right")
         if len(results) > len(shown):
@@ -2716,9 +2720,9 @@ class App:
             ttk.Button(buttons, text="Send to printer…" if len(sendable) == 1 else "Send all to printer…",
                        command=lambda: self.send_dialog(sendable, send_all=len(sendable) > 1)).pack(
                 side="right", padx=(6, 0))
-        if self.last_output is not None and any("error" not in r for r in results):
+        if self.last_output is not None and any(r.converted for r in results):
             ttk.Button(buttons, text="Show in folder", command=self.show_in_folder).pack(side="right", padx=6)
-        changed = [r for r in results if r.get("changes")]
+        changed = [r for r in results if r.changes]
         if len(changed) == 1 and len(results) == 1:
             ttk.Button(buttons, text="Settings…",
                        command=lambda: self.show_changes(changed[0])).pack(side="right", padx=(6, 0))
@@ -2726,14 +2730,14 @@ class App:
         win.bind("<Return>", lambda e: win.destroy())
         win.focus_set()
 
-    def show_changes(self, item: dict):
+    def show_changes(self, item):
         """every setting the conversion kept, adapted, replaced or left out"""
         win = self.popup()
-        win.title(f"Settings: {item['name']}")
+        win.title(f"Settings: {item.name}")
         win.transient(self.root)
         box = ttk.Frame(win, padding=12)
         box.pack(fill="both", expand=True)
-        ttk.Label(box, text=changes.summary(item["changes"]), font=ui_font(10, "bold")).pack(anchor="w")
+        ttk.Label(box, text=changes.summary(item.changes), font=ui_font(10, "bold")).pack(anchor="w")
         frame = ttk.Frame(box)
         frame.pack(fill="both", expand=True, pady=(8, 0))
         text = tk.Text(frame, width=96, height=30, wrap="none", font=("Consolas", 9) if sys.platform == "win32"
@@ -2743,7 +2747,7 @@ class App:
         bar.pack(side="right", fill="y")
         text.pack(side="left", fill="both", expand=True)
         text.tag_configure("head", font=ui_font(10, "bold"), spacing1=8)
-        for line in changes.lines(item["changes"]):
+        for line in changes.lines(item.changes):
             text.insert("end", line + "\n", () if line.startswith("  ") else ("head",))
         text.configure(state="disabled")
         ttk.Button(box, text="Close", command=win.destroy).pack(anchor="e", pady=(10, 0))
@@ -2751,12 +2755,14 @@ class App:
         self.changes_text = text  # for tests
 
     @staticmethod
-    def result_lines(item: dict) -> list[tuple[str, str]]:
+    def result_lines(item) -> list[tuple[str, str]]:
         """the short lines under a file's name: what came out, and what to look at"""
-        if "error" in item:
-            return [(f"Not converted: {item['error']}", FAIL_COLOUR)]
+        if item.stopped:
+            return [("Not converted: stopped before it", MUTED)]
+        if item.error:
+            return [(f"Not converted: {item.error}", FAIL_COLOUR)]
         lines = []
-        result = item.get("slice")
+        result = item.slice
         if result is not None and not result.ok:
             lines.append((f"Test slice failed: {result.error}", FAIL_COLOUR))
         elif result is not None:
@@ -2764,25 +2770,26 @@ class App:
             parts = [f"{h} h {m} min" if h else f"{m} min", f"{result.grams:.0f} g"]
             if result.plates > 1:
                 parts.append(f"{result.plates} plates")
-            total, missing = item.get("cost", (0.0, 0))
+            total, missing = item.cost or (0.0, 0)
             if total:
-                parts.append(money(total, item.get("currency", "$")) + (" so far" if missing else ""))
+                parts.append(money(total, item.currency) + (" so far" if missing else ""))
             lines.append(("  ·  ".join(parts), "#1f2328"))
             if missing:
                 lines.append((f"{missing} filament{'s' if missing > 1 else ''} without a price; "
                               "set one with the ⚙ beside it", WARN_COLOUR))
         else:
             lines.append(("Converted (not test sliced)", MUTED))
-        if item.get("sheet"):
-            lines.append((f"Load sheet saved: {item['sheet'].name}", MUTED))
-        swaps = item.get("swaps", [])
+        if item.sheet:
+            lines.append((f"Load sheet saved: {item.sheet.name}", MUTED))
+        swaps = item.swaps
         for line in swaps[:4]:
             lines.append((line, "#1f2328"))
         if len(swaps) > 4:
             lines.append((f"and {len(swaps) - 4} more spool changes in the log", MUTED))
-        for warning in item.get("warnings", [])[:3]:
+        warnings = item.warnings
+        for warning in warnings[:3]:
             lines.append((f"⚠ {warning}", WARN_COLOUR))
-        extra = len(item.get("warnings", [])) - 3
+        extra = len(warnings) - 3
         if extra > 0:
             lines.append((f"⚠ and {extra} more in the log", WARN_COLOUR))
         return lines
