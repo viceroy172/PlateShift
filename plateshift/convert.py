@@ -236,7 +236,7 @@ class Report:
     def lines(self) -> list[str]:
         out = [f"{self.source.name} -> {self.output.name}",
                f"  Printer: {self.printer}",
-               f"  Process: {self.process} (+ {len(self.kept)} settings kept from the project)"]
+               f"  Process: {self.process}"]   # what was kept from the design: the settings line
         swapped = {p.toolhead for p in self.pauses} | {slot for _, slot, _ in self.loads}
         for s in self.slots:
             extra = f"  [{s.note}]" if s.note else ""

@@ -18,8 +18,8 @@ import webbrowser
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, dock, inputs, integration, loadsheet, notify, scratch, screen,
-               sendprint, typeahead, updates)
+from . import (REPO_URL, __version__, bugreport, camera, catalogue, changes, dnd, dock, inputs, instance, integration,
+               loadsheet, notify, scratch, screen, sendprint, typeahead, updates)
 from .icon_data import ICONS
 from .price import cost_lines, filament_total, money, parse_price, regional_currency
 from .convert import (ConversionError, _family, analyse, convert, default_output, lead_colour, mix_slicer,
@@ -1409,6 +1409,25 @@ class App:
     def stop_watching(self):
         self.watcher = None
 
+    def watch_instance(self, one) -> None:
+        """files that starting plateshift again handed over (open with on a 3MF, or the
+        program started twice): they open here, and the window comes forward"""
+        self.instance = one
+        self.handed_over: list[list[Path]] = []
+        self.root.after(500, self.handover_tick)
+
+    def handover_tick(self):
+        one = getattr(self, "instance", None)
+        if one is None:
+            return
+        for files in one.take():
+            self.bring_forward()
+            if files:
+                self.handed_over.append(files)
+        if self.handed_over and not self.busy:
+            self.handle_files(self.handed_over.pop(0))   # one at a time; busy, the rest wait
+        self.root.after(500, self.handover_tick)
+
     def watch_tick(self):
         watcher = self.watcher
         if watcher is None:
@@ -2772,8 +2791,18 @@ class App:
 def main(files: list[str] | None = None) -> int:
     if files is None:
         files = sys.argv[1:]
+    projects = [Path(f) for f in files or [] if f.lower().endswith(".3mf")]
+    # one window: started again (open with on a 3MF, say), the open one takes the files
+    one = instance.Instance(_settings_file().parent)
+    if not one.claim():
+        request = one.hand_over(projects)
+        if request is not None and one.delivered(request):
+            return 0
+        # nobody collected them (that window was closing): a window here after all
     make_dpi_aware()   # before the window, or windows takes no notice
     root = tk.Tk()
-    App(root, [Path(f) for f in files or [] if f.lower().endswith(".3mf")])
+    app = App(root, projects)
+    app.watch_instance(one)
     root.mainloop()
+    one.release()
     return 0

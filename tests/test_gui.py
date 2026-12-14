@@ -790,6 +790,29 @@ class WindowTests(unittest.TestCase):
         self.wait(self.panel_ready)
         self.assertEqual(app.tabs.select(), str(app.convert_page))
 
+    def test_files_handed_over_by_a_second_start(self):
+        # open with on a 3MF while plateshift is open: the open window takes it and comes forward
+        from plateshift import instance
+        app = self.app
+        mine = instance.Instance(self.tmp / "one")
+        self.assertTrue(mine.claim())
+        self.addCleanup(mine.release)
+        came = []
+        app.bring_forward = lambda: came.append(1)
+        app.watch_instance(mine)
+        src = self.six_colours()
+        instance.Instance(self.tmp / "one").hand_over([src])
+        self.wait(lambda: getattr(app, "plan_source", None) == src and self.panel_ready())
+        self.assertEqual(came, [1])
+        # while it's busy the next waits its turn, rather than being lost
+        other = write_project(self.tmp / "other.3mf", bambu_settings(), [[(128, 128)]])
+        app.busy = True
+        instance.Instance(self.tmp / "one").hand_over([other])
+        self.wait(lambda: len(came) == 2)
+        self.assertEqual(app.plan_source, src)
+        app.busy = False
+        self.wait(lambda: app.plan_source == other and self.panel_ready())
+
     def test_a_file_that_cant_be_read_says_where_to_look(self):
         app = self.app
         bad = self.tmp / "broken.3mf"

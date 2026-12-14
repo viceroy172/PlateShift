@@ -695,6 +695,10 @@ class ConvertTests(unittest.TestCase):
         self.assertIn("six.3mf -> r.3mf", text)
         self.assertIn("Toolhead 1 #000000: colours 1 + 2 merged", text)
         self.assertIn("Repainted", text)
+        # how many of the designer's settings were kept is said once, by the settings line;
+        # the process line counting every one copied (even those matching the profile) disagreed
+        self.assertIn("  Process: 0.20mm Standard @T", report.lines())
+        self.assertNotIn("kept", text)
 
     def test_plate_grid_matches_slicer(self):
         self.assertEqual([_plate_columns(n) for n in (1, 2, 3, 4, 5, 9, 10)], [1, 2, 2, 2, 3, 3, 4])
