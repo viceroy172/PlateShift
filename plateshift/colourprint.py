@@ -13,6 +13,7 @@ import zipfile
 from html import escape
 from pathlib import Path
 
+from . import workers as workers_
 from .colordb import ColorDB
 from .colourmatch import RecipeMap
 from .convert import ConversionError
@@ -124,20 +125,30 @@ def surface(cells: set[tuple[int, int, int]]) -> tuple[list[tuple[int, int, int]
     return vertices, triangles
 
 
-def _cells(rmap: RecipeMap, db: ColorDB) -> dict[str | int, set]:
-    """part name -> its cubes (x, y, layer); y counts up from the picture's bottom row"""
-    base = db.base_layers
-    top = base + db.colour_layers - 1
-    parts: dict[str | int, set] = {"base": set()}
-    for n, recipe in enumerate(rmap.recipes):
+PARALLEL_FROM = 20_000   # pixels: a picture this big is built on several cores
+
+
+def _part_cells(key: str | int, recipes, width: int, height: int, base: int, colour_layers: int) -> set:
+    """one part's cubes (x, y, layer): the base's, or one filament's; y counts up from the
+    picture's bottom row"""
+    top = base + colour_layers - 1
+    cells: set = set()
+    for n, recipe in enumerate(recipes):
         if recipe is None:
             continue
-        x, y = n % rmap.width, rmap.height - 1 - n // rmap.width
-        for z in range(base):
-            parts["base"].add((x, y, z))
-        for i, channel in enumerate(recipe):     # recipe[0] is the top layer
-            parts.setdefault(channel, set()).add((x, y, top - i))
-    return parts
+        x, y = n % width, height - 1 - n // width
+        if key == "base":
+            cells.update((x, y, z) for z in range(base))
+        else:
+            cells.update((x, y, top - i) for i, channel in enumerate(recipe) if channel == key)
+    return cells
+
+
+def _part_mesh(job) -> str:
+    """one part's mesh, as 3MF: in a process of its own when built on several cores"""
+    key, number, recipes, width, height, base, colour_layers, pixel, layer, shift = job
+    cells = _part_cells(key, recipes, width, height, base, colour_layers)
+    return _mesh_xml(number, cells, pixel, layer, base, shift) if cells else ""
 
 
 # --- the project --------------------------------------------------------------
@@ -216,25 +227,31 @@ def _settings(db: ColorDB, pixel: float, heads: list[int]) -> dict:
 
 def build(rmap: RecipeMap, db: ColorDB, path: Path, pixel: float | None = None,
           name: str = "Colour print", heads: list[int] | None = None,
-          centre: tuple[float, float] | None = None) -> Path:
+          centre: tuple[float, float] | None = None, workers: int | None = None) -> Path:
     """write the project: one object, a part per filament used and one for the base.
-    heads: the toolhead (from 1) for each of the database's colours; in its order if not given"""
+    heads: the toolhead (from 1) for each of the database's colours; in its order if not given.
+    workers: processes to build the parts in (a big picture: all the cores; a small one: 1)"""
     heads = heads or [i + 1 for i in range(len(db.channels))]
     cx, cy = centre or (BED / 2, BED / 2)   # where it sits on the bed
     pixel = pixel or db.line_width
     layer = db.layer_height
     name = escape(name)
-    parts = _cells(rmap, db)
     shift = (rmap.width * pixel / 2, rmap.height * pixel / 2)
-    order = ["base"] + [c for c in range(len(db.channels)) if c in parts]
+    used = {channel for recipe in rmap.recipes if recipe is not None for channel in recipe}
+    order: list[str | int] = ["base"] + [c for c in range(len(db.channels)) if c in used]
+    if workers is None:
+        workers = None if len(rmap.recipes) >= PARALLEL_FROM else 1
+    built = workers_.map_all(_part_mesh, [(key, number, rmap.recipes, rmap.width, rmap.height, db.base_layers,
+                                           db.colour_layers, pixel, layer, shift)
+                                          for number, key in enumerate(order, start=1)], workers)
     meshes, settings_parts, components = [], [], []
-    for number, key in enumerate(order, start=1):
-        if not parts[key]:
+    for number, (key, mesh) in enumerate(zip(order, built, strict=True), start=1):
+        if not mesh:
             continue
         channel = db.base_channel if isinstance(key, str) else key
         info = db.channels[channel]
         label = escape(("Base" if key == "base" else info.colour) + (f" - {info.material}" if info.material else ""))
-        meshes.append(_mesh_xml(number, parts[key], pixel, layer, db.base_layers, shift))
+        meshes.append(mesh)
         components.append(f'    <component p:path="/{OBJECTS}" objectid="{number}" '
                           'transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n')
         settings_parts.append(

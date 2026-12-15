@@ -105,6 +105,15 @@ class MatchTests(unittest.TestCase):
         self.assertIsNone(rmap.recipes[3])
         self.assertIsNone(rmap.labs[3])
 
+    def test_the_same_matched_on_several_cores(self):
+        # a photo's many colours shared out between processes: the same stacks as one process
+        pixels = [(x * 3 % 256, y * 5 % 256, (x * y) % 256) for y in range(60) for x in range(80)]
+        picture = colourmatch.Picture(80, 60, pixels)
+        one = colourmatch.match(picture, DB, workers=1)
+        several = colourmatch.match(picture, DB, workers=3, parallel_from=100)
+        self.assertEqual(one.recipes, several.recipes)
+        self.assertEqual(one.labs, several.labs)
+
     def test_each_colour_is_matched_once(self):
         asked = []
         real = DB.nearest

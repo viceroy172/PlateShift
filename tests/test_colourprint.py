@@ -166,6 +166,19 @@ class BuildTests(unittest.TestCase):
              (3, 3, 3, 3, 3), (3, 2, 1, 0, 1), None]
         return colourmatch.RecipeMap(3, 2, r, [(50, 0, 0) if x else None for x in r])
 
+    def test_the_same_built_on_several_cores(self):
+        # each part worked out in its own process: the very same project as one process makes
+        import random
+        rng = random.Random(5)
+        recipes = [None if rng.random() < 0.1 else tuple(rng.randrange(4) for _ in range(5)) for _ in range(30 * 20)]
+        rmap = colourmatch.RecipeMap(30, 20, recipes, [(50, 0, 0) if r else None for r in recipes])
+        one = colourprint.build(rmap, DB, self.tmp / "one.3mf", workers=1)
+        several = colourprint.build(rmap, DB, self.tmp / "several.3mf", workers=3)
+        with zipfile.ZipFile(one) as a, zipfile.ZipFile(several) as b:
+            self.assertEqual(a.namelist(), b.namelist())
+            for name in a.namelist():
+                self.assertEqual(a.read(name), b.read(name), name)
+
     def test_one_part_per_filament_and_a_base(self):
         out = colourprint.build(self.recipe_map(), DB, self.tmp / "p.3mf", pixel=1.0, name="Test")
         found = meshes(out)

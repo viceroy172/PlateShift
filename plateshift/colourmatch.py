@@ -140,11 +140,36 @@ def size_for(width: int, height: int, width_mm: float, pixel_mm: float) -> tuple
 
 # --- matching -----------------------------------------------------------------
 
-def match(picture: Picture, db, dither: bool = False, strength: float = 0.8) -> RecipeMap:
-    """the nearest printable stack for each pixel. each distinct colour is looked up once"""
+PARALLEL_FROM = 20_000   # distinct colours: this many are matched on several cores
+
+
+def _nearest_of(job) -> list[tuple]:
+    """(recipe, lab) of the nearest stack for each colour: in a process of its own"""
+    db, colours = job
+    found = []
+    for colour in colours:
+        entry = db.nearest(srgb_to_lab(colour))
+        found.append((entry.recipe, entry.lab))
+    return found
+
+
+def match(picture: Picture, db, dither: bool = False, strength: float = 0.8, workers: int | None = None,
+          parallel_from: int = PARALLEL_FROM) -> RecipeMap:
+    """the nearest printable stack for each pixel. each distinct colour is looked up once, a
+    photo's many on several cores. mixing neighbouring colours (dither) goes pixel by pixel,
+    each depending on the last, so it stays on one"""
     if dither:
         return _dithered(picture, db, strength)
     found: dict[tuple[int, int, int], tuple] = {}
+    distinct = list(dict.fromkeys(px for px in picture.pixels if px is not None))
+    if len(distinct) >= parallel_from and workers != 1:
+        from . import workers as workers_
+        count = workers or workers_.cores()
+        size = -(-len(distinct) // count)
+        chunks = [distinct[i:i + size] for i in range(0, len(distinct), size)]
+        for chunk, hits in zip(chunks, workers_.map_all(_nearest_of, [(db, c) for c in chunks], count),
+                               strict=True):
+            found.update(zip(chunk, hits))
     recipes: list = []
     labs: list = []
     for pixel in picture.pixels:
