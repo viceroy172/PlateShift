@@ -1018,6 +1018,8 @@ class WindowTests(unittest.TestCase):
         app.show_tab("convert")
         self.root.update()
         self.assertTrue(app.last_card.winfo_ismapped())
+        # above the drop zone: the first thing seen after a run
+        self.assertLess(app.last_card.winfo_y(), app.drop_zone.winfo_y())
         text = str(app.last_text.cget("text"))
         self.assertIn(f"Last run: 2 files for the {FOUR.label}", text)
         self.assertIn("1 converted", text)
@@ -1615,6 +1617,7 @@ class WindowTests(unittest.TestCase):
         walk(app.options_page)
         self.assertNotIn("Printer camera", texts)
         self.assertIn("Printers", texts)
+        self.assertLess(texts.index("Printers"), texts.index("Open 3MF files with PlateShift"))   # first
         # a missing printer's profiles are said there too
         good = app.library
 

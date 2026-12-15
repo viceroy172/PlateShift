@@ -64,6 +64,8 @@ class Options:
         win = self.root
         box = ttk.Frame(self.options_page, padding=16)
         box.pack(fill="both", expand=True)
+        cam = self.build_printers(box)
+        ttk.Separator(box).pack(fill="x", pady=12)
 
         ttk.Label(box, text="Open 3MF files with PlateShift", font=ui_font(10, "bold")).pack(anchor="w")
         state = ttk.Label(box, foreground=MUTED, wraplength=self.px(440), justify="left")
@@ -112,9 +114,6 @@ class Options:
             save_settings(self.settings)
             self.start_watching() if watch.get() else self.stop_watching()
         watch.trace_add("write", watch_changed)
-        ttk.Separator(box).pack(fill="x", pady=12)
-        cam = self.build_printers(box)
-
         ttk.Separator(box).pack(fill="x", pady=12)
         ttk.Label(box, text="Load sheet", font=ui_font(10, "bold")).pack(anchor="w")
         sheet = tk.BooleanVar(value=bool(self.settings.get("load_sheet", True)))

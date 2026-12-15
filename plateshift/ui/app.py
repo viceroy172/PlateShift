@@ -498,12 +498,11 @@ class App(Colours, Options, Printer):
         """the empty tab's drop zone, or a file's colour panel with its Convert row"""
         if show:
             self.actions.pack_forget()
-            if self.last_files:
-                self.last_card.pack(fill="x", padx=self.px(12), pady=(self.px(8), 0),
-                                    before=self.plan_frame if self.plan_frame.winfo_manager() else None)
             self.drop_zone.pack(fill="both", expand=True, padx=self.px(12), pady=(self.px(8), 0),
                                 before=self.plan_frame if self.plan_frame.winfo_manager() else None)
             self.batch_row.pack(fill="x", after=self.drop_zone)
+            if self.last_files:   # above the drop zone: the first thing seen after a run
+                self.last_card.pack(fill="x", padx=self.px(12), pady=(self.px(8), 0), before=self.drop_zone)
         else:
             self.last_card.pack_forget()
             self.drop_zone.pack_forget()
