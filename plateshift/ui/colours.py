@@ -85,7 +85,9 @@ class Colours:
         self.plan_target = target
         for child in self.plan_frame.winfo_children():
             child.destroy()
+        self.show_drop_zone(False)
         self.plan_frame.pack(fill="both", expand=True)
+        self.actions.pack(fill="x", after=self.plan_frame)
         self.root.after_idle(self.fit_window)
 
         box = self.plan_box = ttk.LabelFrame(self.plan_frame, text=f" {source.name} ", padding=10)
@@ -169,14 +171,11 @@ class Colours:
         self.swap_frame.pack(fill="x")
         self.check_swaps(source, target, plan)
 
-        buttons = ttk.Frame(self.plan_frame, padding=(0, 6, 0, 0))
-        buttons.pack(fill="x")
-        ttk.Button(buttons, text="Convert", command=self.convert_plan).pack(side="right")
-        ttk.Button(buttons, text="Cancel", command=self.close_plan).pack(side="right", padx=6)
         note = target.note or ("Colours sharing a toolhead print in that toolhead's filament."
                                if target.toolheads > 1 else "")
-        self.plan_note = ttk.Label(buttons, text=note, foreground=MUTED, wraplength=self.px(520))
-        self.plan_note.pack(side="left")
+        self.plan_note = ttk.Label(self.plan_frame, text=note, foreground=MUTED, wraplength=self.px(640),
+                                   padding=(0, 6, 0, 0))
+        self.plan_note.pack(anchor="w")
         check = (f"Check the {target.slot_word.lower()}s and their filaments, then Convert."
                  if target.toolheads > 1 else "Check the filament, then Convert.")
         self.status.configure(text=check, fg=MUTED, font=ui_font(9))

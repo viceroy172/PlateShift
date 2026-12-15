@@ -828,6 +828,91 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: failed)
         self.assertIsInstance(failed[0], ZeroDivisionError)
 
+    def test_an_empty_tab_is_a_place_to_drop_files(self):
+        app = self.app
+        self.root.update()
+        self.assertTrue(app.drop_zone.winfo_ismapped())
+        self.assertTrue(str(app.button).startswith(str(app.drop_zone)))
+        self.assertEqual(str(app.button.cget("text")), "Choose 3MF files…")
+        self.assertEqual(str(app.button.cget("bg")).lower(), "#0b5cad")    # the one primary button
+        texts = []
+
+        def walk(w):
+            for c in w.winfo_children():
+                if c.winfo_class() in ("Label", "TLabel"):
+                    texts.append(str(c.cget("text")))
+                walk(c)
+        walk(app.drop_zone)
+        self.assertIn("Drop 3MF projects here", texts)
+        # a batch skips the colour panel, so its test slice tick is by the drop zone
+        self.assertEqual(str(app.batch_checker.cget("variable")), str(app.checker.cget("variable")))
+        self.assertEqual(str(app.batch_checker.cget("text")), str(app.checker.cget("text")))
+        # a file's colours take its place, and it's back when they're closed
+        app.printer.set(FOUR.label)
+        app.handle_files([self.six_colours()])
+        self.wait(self.panel_ready)
+        self.root.update()
+        self.assertFalse(app.drop_zone.winfo_ismapped())
+        app.close_plan()
+        self.root.update()
+        self.assertTrue(app.drop_zone.winfo_ismapped())
+
+    def test_missing_profiles_are_said_when_the_printer_is_picked(self):
+        app = self.app
+        good = app.library
+
+        def missing(target):
+            raise FileNotFoundError("no profiles")
+        app.library = missing
+        app.printer.set(FOUR.label)
+        app.check_profiles()
+        self.wait(lambda: app.profile_warning.winfo_manager())
+        self.assertIn(FOUR.label, str(app.profile_text.cget("text")))
+        self.assertIn("weren't found", str(app.profile_text.cget("text")))
+        # found after all (installed meanwhile): Check again clears it
+        app.library = good
+        app.profile_again()
+        self.wait(lambda: not app.profile_warning.winfo_manager())
+
+    def test_a_profiles_folder_of_your_own(self):
+        app = self.app
+        folder = self.tmp / "profiles"          # made by make_profiles in setUp: Testvendor
+        chosen = []
+        saved = self.gui.filedialog.askdirectory
+        self.gui.filedialog.askdirectory = lambda **k: chosen.append(k) or str(folder)
+        self.addCleanup(setattr, self.gui.filedialog, "askdirectory", saved)
+        app.libraries["four"] = "stale"
+        app.choose_profiles()
+        self.assertEqual(self.gui.load_settings()["profile_folders"], [str(folder)])
+        self.assertNotIn("four", app.libraries)          # looked up afresh
+        self.assertEqual(app.profile_roots()[0], folder)
+        located, lib = self.gui.App.library(app, FOUR)   # the real lookup, not the test's
+        self.assertEqual(lib.root, folder)
+        # the same folder twice is kept once
+        app.choose_profiles()
+        self.assertEqual(self.gui.load_settings()["profile_folders"], [str(folder)])
+
+    def test_the_colour_panel_ends_with_its_choices_and_convert(self):
+        app = self.app
+        app.printer.set(FOUR.label)
+        self.root.update()
+        self.assertFalse(app.actions.winfo_ismapped())
+        app.handle_files([self.six_colours()])
+        self.wait(self.panel_ready)
+        self.root.update()
+        self.assertTrue(app.actions.winfo_ismapped())
+        for widget in (app.opener, app.checker, app.convert_button, app.cancel_button):
+            self.assertTrue(str(widget).startswith(str(app.actions)), widget)
+        self.assertEqual(str(app.convert_button.cget("text")), "Convert")
+        self.assertEqual(str(app.convert_button.cget("bg")).lower(), "#0b5cad")
+        # Then open in is to the left of Convert, on the same row
+        self.assertLess(app.opener.winfo_rootx(), app.convert_button.winfo_rootx())
+        self.assertAlmostEqual(app.opener.winfo_rooty(), app.convert_button.winfo_rooty(), delta=12)
+        app.cancel_button.invoke()
+        self.root.update()
+        self.assertFalse(app.actions.winfo_ismapped())
+        self.assertIsNone(app.plan)
+
     def test_popups_open_on_the_windows_own_screen(self):
         # a second screen to the left has negative x: a popup must stay on it, not jump
         # to the main screen's left edge

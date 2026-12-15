@@ -569,12 +569,16 @@ class Options:
         target = self.target()
         self.tester = self.slicer_for_testing(target)
         if self.tester:
-            self.checker.configure(text=f"Test slice and price with {self.tester.label} afterwards",
-                                   state="disabled" if self.busy else "normal")
+            text = f"Test slice and price with {self.tester.label} afterwards"
+            state = "disabled" if self.busy else "normal"
         else:
             needs = " or ".join(n for n in target.slicers if n in CAN_TEST)
-            self.checker.configure(text=f"Test slice (needs {needs})" if needs
-                                   else "Test slice (not possible with Creality Print)", state="disabled")
+            text = f"Test slice (needs {needs})" if needs else "Test slice (not possible with Creality Print)"
+            state = "disabled"
+        # the colour panel's, and the one by the drop zone for files dropped together
+        for box in (self.checker, getattr(self, "batch_checker", None)):
+            if box is not None:
+                box.configure(text=text, state=state)
 
     def chosen_process(self) -> str | None:
         """the print profile picked for this printer; None for automatic"""
@@ -655,6 +659,7 @@ class Options:
         self.update_slicer_choices()
         self.update_tester()
         self.update_processes()
+        self.check_profiles()
         # a panel built for the old printer has the wrong toolheads and presets
         if getattr(self, "plan", None) is not None and not self.busy:
             source = self.plan_source
@@ -666,6 +671,7 @@ class Options:
             child.destroy()
         self.plan_frame.pack_forget()
         self.plan = self.whole_plan = None
+        self.show_drop_zone(True)
 
     def convert_plan(self):
         plan, source = self.plan, self.plan_source

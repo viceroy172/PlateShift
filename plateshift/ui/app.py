@@ -31,7 +31,7 @@ from ..convert import (
 from ..icon_data import ICONS
 from ..price import money
 from ..printers import TARGETS
-from ..profiles import ProfileLibrary, locate, user_preset_dirs
+from ..profiles import ProfileLibrary, default_profile_roots, locate, user_preset_dirs
 from ..slicers import Slicer, find_slicers, open_in
 from ..slicers import show_in_folder as reveal
 from .colours import Colours
@@ -42,10 +42,17 @@ from .common import (
     BRAND_MUTED,
     BRAND_TEXT,
     DONT_OPEN,
+    DROP_BACK,
+    DROP_EDGE,
     FAIL_COLOUR,
     MUTED,
     OK_COLOUR,
+    PRIMARY,
+    PRIMARY_DARK,
+    WARN_BACK,
     WARN_COLOUR,
+    WARN_EDGE,
+    WARN_TEXT,
     _blue_progress,
     _ignore,
     _settings_file,
@@ -150,13 +157,25 @@ class App(Colours, Options, Printer):
         self.show_printer()
         self.brand.trace_add("write", lambda *_: self.brand_changed())
         self.model.trace_add("write", lambda *_: self.model_changed())
-        self.button = ttk.Button(top, text="Choose 3MF files…", command=self.choose)
-        self.button.grid(row=0, column=2, sticky="e")
+        # said as soon as the printer is picked: its profiles aren't on this computer
+        self.profile_warning = tk.Frame(top, bg=WARN_BACK, highlightbackground=WARN_EDGE, highlightthickness=1,
+                                        padx=self.px(10), pady=self.px(6))
+        self.profile_warning.grid(row=1, column=1, sticky="we", padx=8, pady=(8, 0))
+        self.profile_text = tk.Label(self.profile_warning, bg=WARN_BACK, fg=WARN_TEXT, justify="left",
+                                     anchor="w", font=ui_font(9), wraplength=self.px(520))
+        self.profile_text.pack(fill="x")
+        fixes = tk.Frame(self.profile_warning, bg=WARN_BACK)
+        fixes.pack(fill="x", pady=(self.px(4), 0))
+        ttk.Button(fixes, text="Choose the profiles folder…", command=self.choose_profiles).pack(side="left")
+        ttk.Button(fixes, text="Check again", command=self.profile_again).pack(side="left", padx=(6, 0))
+        self.profile_warning.grid_remove()
 
-        ttk.Label(top, text="Then open in").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        # the colour panel's last row: where it goes once converted, and Convert
+        self.actions = ttk.Frame(page, padding=(12, 8, 12, 8))
+        ttk.Label(self.actions, text="Then open in").pack(side="left")
         self.open_choice = tk.StringVar(value=DONT_OPEN)
-        self.opener = ttk.Combobox(top, textvariable=self.open_choice, state="readonly", width=34)
-        self.opener.grid(row=1, column=1, sticky="w", padx=8, pady=(8, 0))
+        self.opener = ttk.Combobox(self.actions, textvariable=self.open_choice, state="readonly", width=18)
+        self.opener.pack(side="left", padx=(8, 0))
         typeahead.attach(self.opener)
         self._quiet = True
         self.update_slicer_choices()
@@ -181,8 +200,32 @@ class App(Colours, Options, Printer):
         self.speed_keeper.grid(row=4, column=1, sticky="w", padx=8, pady=(4, 0))
 
         self.check = tk.BooleanVar(value=bool(self.settings.get("test_slice", True)))
-        self.checker = ttk.Checkbutton(top, variable=self.check)
-        self.checker.grid(row=5, column=1, sticky="w", padx=8, pady=(4, 0))
+        self.checker = ttk.Checkbutton(self.actions, variable=self.check)
+        self.checker.pack(side="left", padx=(14, 0))
+        self.convert_button = self.primary_button(self.actions, "Convert", self.convert_plan)
+        self.convert_button.pack(side="right")
+        self.cancel_button = ttk.Button(self.actions, text="Cancel", command=self.close_plan)
+        self.cancel_button.pack(side="right", padx=(0, 6))
+
+        # an empty tab: somewhere to drop files, and the one button that matters
+        self.drop_zone = tk.Canvas(page, highlightthickness=0, bg=DROP_BACK, height=self.px(240))
+        inside = tk.Frame(self.drop_zone, bg=DROP_BACK)
+        self.drop_title = tk.Label(inside, text="Drop 3MF projects here", bg=DROP_BACK, font=ui_font(13, "bold"))
+        self.drop_title.pack()
+        self.hint = tk.Label(inside, bg=DROP_BACK, fg=MUTED, justify="center", font=ui_font(9),
+                             wraplength=self.px(460),
+                             text="Files, folders or zips from Bambu Studio, MakerWorld, PrusaSlicer, Printables "
+                                  "or Creality Cloud. Converted copies are saved next to the originals; open "
+                                  "them with File → Open Project.")
+        self.hint.pack(pady=(self.px(6), self.px(12)))
+        self.button = self.primary_button(inside, "Choose 3MF files…", self.choose)
+        self.button.pack()
+        self.drop_inside = self.drop_zone.create_window(0, 0, window=inside)
+        self.drop_zone.bind("<Configure>", self.draw_drop_zone)
+        # files dropped together convert straight away, so their test slice is chosen here
+        self.batch_row = ttk.Frame(page, padding=(12, 6, 12, 4))
+        self.batch_checker = ttk.Checkbutton(self.batch_row, variable=self.check)
+        self.batch_checker.pack(side="left")
         self.update_tester()
         self.update_processes()
         self.watcher = None
@@ -200,14 +243,8 @@ class App(Colours, Options, Printer):
         for var in (self.printer, self.check):
             var.trace_add("write", lambda *_: self.remember())
 
-        self.hint = ttk.Label(page, padding=(12, 2), foreground=MUTED,
-                              text="Choose files, or drop .3mf files, folders or zips on this window. Converted copies are "
-                                   "saved next to the originals; open them with File → Open Project.")
-        self.hint.pack(fill="x")
-        # wrap rather than cut off when the window is narrow
-        self.hint.bind("<Configure>", lambda e: self.hint.configure(wraplength=max(200, e.width - 24)))
-
         self.plan_frame = ttk.Frame(page, padding=(12, 6, 12, 0))
+        self.show_drop_zone(True)
 
         # below the tabs, so a conversion's progress shows whichever tab is open
         status = ttk.Frame(root, padding=(12, 4, 12, 12))
@@ -267,8 +304,10 @@ class App(Colours, Options, Printer):
         root.protocol("WM_DELETE_WINDOW", self.quit)
 
         if not dnd.enable(root, self.handle_files):
-            self.hint.configure(text="Choose files to convert. Converted copies are saved next to the "
-                                     "originals; open them with File → Open Project.")
+            self.drop_title.configure(text="Choose 3MF projects to convert")
+            self.hint.configure(text="Converted copies are saved next to the originals; open them with "
+                                     "File → Open Project.")
+        self.check_profiles()
         if initial_files:
             root.after(100, lambda: self.handle_files(initial_files))
         self.drain()
@@ -345,9 +384,81 @@ class App(Colours, Options, Printer):
         """(target with the preset names this pc has, its profile library)"""
         found = self.libraries.get(target.key)
         if found is None:
-            located, root = locate(target)
+            located, root = locate(target, self.profile_roots())
             found = self.libraries[target.key] = (located, ProfileLibrary(root, target.vendor, user_preset_dirs()))
         return found
+
+    def profile_roots(self) -> list[Path]:
+        """folders searched for printer profiles: the ones you chose first, then where the slicers keep them"""
+        mine = [Path(f) for f in self.settings.get("profile_folders") or []]
+        return mine + [r for r in default_profile_roots() if r not in mine]
+
+    def check_profiles(self):
+        """are the chosen printer's profiles on this computer? said now, not when converting"""
+        target = self.target()
+
+        def failed(exc):
+            self.profiles_found(target, not isinstance(exc, FileNotFoundError))
+        self.background(lambda: self.library(target), done=lambda _: self.profiles_found(target, True),
+                        failed=failed)
+
+    def profiles_found(self, target, found: bool):
+        if target.key != self.target().key:
+            return   # another printer since
+        if found:
+            self.profile_warning.grid_remove()
+            return
+        slicers = " or ".join(target.slicers)
+        self.profile_text.configure(text=f"Profiles for the {target.label} weren't found, so converting for it "
+                                         f"won't work yet. {slicers} brings them; or choose the folder they're in.")
+        self.profile_warning.grid()
+        self.root.after_idle(self.fit_window)
+
+    def profile_again(self):
+        self.libraries.pop(self.target().key, None)
+        self.check_profiles()
+
+    def choose_profiles(self):
+        """a folder of profiles, searched before the slicers' own"""
+        folder = filedialog.askdirectory(title="Choose the folder holding the printer profiles", parent=self.root)
+        if not folder:
+            return
+        path = Path(folder)
+        if (path / "machine").is_dir():
+            path = path.parent    # a brand's folder was picked: the profiles folder is the one above
+        mine = [f for f in self.settings.get("profile_folders") or [] if Path(f) != path]
+        self.settings["profile_folders"] = [str(path), *mine]
+        save_settings(self.settings)
+        self.libraries.clear()
+        self.check_profiles()
+        self.update_processes()
+
+    def primary_button(self, parent, text: str, command) -> tk.Button:
+        """the one button a screen is for, in PlateShift's blue"""
+        return tk.Button(parent, text=text, command=command, bg=PRIMARY, fg="#ffffff", activebackground=PRIMARY_DARK,
+                         activeforeground="#ffffff", disabledforeground="#c9d6e6", relief="flat", cursor="hand2",
+                         font=ui_font(10, "bold"), padx=self.px(18), pady=self.px(4), borderwidth=0)
+
+    def draw_drop_zone(self, event=None):
+        """a dashed edge round the drop zone, its contents in the middle"""
+        zone = self.drop_zone
+        w, h = zone.winfo_width(), zone.winfo_height()
+        zone.delete("edge")
+        inset = self.px(3)
+        zone.create_rectangle(inset, inset, w - inset, h - inset, outline=DROP_EDGE, width=self.px(2),
+                              dash=(8, 5), tags="edge")
+        zone.coords(self.drop_inside, w / 2, h / 2)
+
+    def show_drop_zone(self, show: bool):
+        """the empty tab's drop zone, or a file's colour panel with its Convert row"""
+        if show:
+            self.actions.pack_forget()
+            self.drop_zone.pack(fill="both", expand=True, padx=self.px(12), pady=(self.px(8), 0),
+                                before=self.plan_frame if self.plan_frame.winfo_manager() else None)
+            self.batch_row.pack(fill="x", after=self.drop_zone)
+        else:
+            self.drop_zone.pack_forget()
+            self.batch_row.pack_forget()
 
     def update_slicer_choices(self):
         # each printer only offers the slicers that have its profiles

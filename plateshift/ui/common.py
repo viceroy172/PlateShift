@@ -30,6 +30,13 @@ BRAND_DARK = "#0d1118"
 BRAND_TEXT = "#e8edf5"
 BRAND_MUTED = "#93a0b4"
 DONT_OPEN = "Don't open"
+PRIMARY = "#0b5cad"        # the one main button on a screen (white text on it: 6.6:1)
+PRIMARY_DARK = "#08417a"
+DROP_BACK = "#f6f9fd"      # the empty Convert tab's drop zone
+DROP_EDGE = "#9fb7d6"
+WARN_BACK = "#fff8e6"      # a warning box, as under the printer when its profiles are missing
+WARN_EDGE = "#e8c766"
+WARN_TEXT = "#6b4a00"
 
 # each system's own fonts; mac tk draws the same point size noticeably smaller
 if sys.platform == "win32":
