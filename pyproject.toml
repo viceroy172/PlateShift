@@ -25,3 +25,14 @@ plateshift = ["data/colordbs/*/*/*.json", "data/colordbs/LICENSE", "data/colordb
 
 [tool.setuptools.dynamic]
 version = { attr = "plateshift.__version__" }
+
+[tool.mypy]
+python_version = "3.11"
+files = ["plateshift"]
+ignore_missing_imports = true
+
+# the window's parts (mixins of App) use what App sets up, which mypy can't see from
+# each part alone; checked once they declare it
+[[tool.mypy.overrides]]
+module = ["plateshift.ui.*"]
+ignore_errors = true

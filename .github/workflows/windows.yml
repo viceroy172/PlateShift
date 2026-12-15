@@ -13,6 +13,10 @@ permissions:
 jobs:
   exe:
     runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write       # to sign the attestation
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,7 +27,7 @@ jobs:
         shell: pwsh
         run: |
           python -m venv .venv
-          .venv\Scripts\python -m pip install --quiet pyinstaller
+          .venv\Scripts\python -m pip install --quiet pyinstaller==6.22.3
           cmd /c build_exe.bat
           if (-not (Test-Path dist\PlateShift.exe)) { throw "no exe was built" }
       - name: the exe runs
@@ -41,3 +45,6 @@ jobs:
           name: PlateShift-windows
           path: dist/PlateShift.exe
           if-no-files-found: error
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/PlateShift.exe
