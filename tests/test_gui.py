@@ -838,7 +838,7 @@ class WindowTests(unittest.TestCase):
         win = tk.Toplevel(self.root)
         self.app.centre(win, (400, 300))
         win.update()
-        x, y = win.winfo_x(), win.winfo_y()
+        x = win.winfo_x()
         self.assertLess(x, 0)
         self.assertGreaterEqual(x, left[0])
         self.assertAlmostEqual(x, self.root.winfo_x() + (self.root.winfo_width() - 400) // 2, delta=2)
