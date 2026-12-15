@@ -202,6 +202,10 @@ def _material(profile: dict) -> str:
     return _family(str(kind or "").upper())  # silk pla counts as pla, as when converting
 
 
+def _ignore(problem: Exception) -> None:
+    """for background work that may fail quietly: tidying up, a picture that won't come"""
+
+
 def _display(profile: dict) -> str:
     return f"{profile['name']}  (yours, {profile['_user']})" if profile.get("_user") else profile["name"]
 
@@ -270,7 +274,7 @@ class App:
         # kept g-code and copies for sending, in one folder for this run; and away with
         # what earlier runs left behind
         self.session = scratch.new_session()
-        threading.Thread(target=scratch.sweep, daemon=True).start()
+        self.background(scratch.sweep, failed=_ignore)
         self.settings = load_settings()
         # price per kg of each filament preset, and the currency they're in
         self.prices: dict[str, float] = {}
@@ -673,18 +677,16 @@ class App:
         self.set_status(f"Reading {source.name}…")
 
         def work():
-            result = (source, None, None, [], [])
-            try:
-                located, lib = self.library(target)
-                result = (source, located, analyse(source, located, lib), plate_previews(source),
-                          plate_names(source))
-            except Exception as exc:  # anything at all: the window must never stay busy
-                self.write(f"✗ {source.name}: not converted", "fail")
-                self.write(f"  {pipeline.explain(exc)}\n")
-            finally:
-                self.later(lambda: self.after_prepare(*result))
+            located, lib = self.library(target)
+            return (source, located, analyse(source, located, lib), plate_previews(source),
+                    plate_names(source))
 
-        threading.Thread(target=work, daemon=True).start()
+        def failed(exc):  # anything at all: the window must never stay busy
+            self.write(f"✗ {source.name}: not converted", "fail")
+            self.write(f"  {pipeline.explain(exc)}\n")
+            self.after_prepare(source, None, None, [], [])
+
+        self.background(work, done=lambda result: self.after_prepare(*result), failed=failed)
 
     def after_prepare(self, source, target, plan, pictures=(), names=()):
         self.progress.stop()
@@ -812,13 +814,17 @@ class App:
         plates = len(getattr(self, "plate_vars", []))
 
         def work():
-            layout = swap_layout(source, target, plan)
-            if layout:
-                self.later(lambda: self.offer_swaps(plan, layout, used))
-            if plates > 1 and split_keeps_colours(source, target, plan):
-                self.later(lambda: self.offer_split(plan))
+            return (swap_layout(source, target, plan),
+                    plates > 1 and split_keeps_colours(source, target, plan))
 
-        threading.Thread(target=work, daemon=True).start()
+        def done(found):
+            layout, split = found
+            if layout:
+                self.offer_swaps(plan, layout, used)
+            if split:
+                self.offer_split(plan)
+
+        self.background(work, done=done)
 
     def offer_split(self, plan):
         """every plate fits the printer on its own: a file per plate keeps every colour"""
@@ -984,12 +990,11 @@ class App:
         source, target = self.plan_source, self.plan_target
         token = self.replan_token = object()
 
-        def work():
-            new = plan_for_plates(source, target, whole, chosen)
-            self.later(lambda: self.replan_token is token and self.whole_plan is whole
-                       and self.plan is not None and self.apply_plan(new))
+        def done(new):
+            if self.replan_token is token and self.whole_plan is whole and self.plan is not None:
+                self.apply_plan(new)
 
-        threading.Thread(target=work, daemon=True).start()
+        self.background(lambda: plan_for_plates(source, target, whole, chosen), done=done)
 
     def apply_plan(self, plan):
         if plan is self.plan or self.current_merge() != self.plan.merge:
@@ -1435,10 +1440,7 @@ class App:
         self.settings["update_checked"] = time.time()
         save_settings(self.settings)
 
-        def work():
-            found = updates.latest()
-            self.later(lambda: self.update_answer(found))
-        threading.Thread(target=work, daemon=True).start()
+        self.background(updates.latest, done=self.update_answer)
 
     def update_answer(self, found):
         if found and updates.newer(found[0]):
@@ -1711,48 +1713,57 @@ class App:
                 it.gcode, it.sliced = list(result.gcode), now
                 return it.gcode
 
+            sent_names, notes = [], []
+
             def work():
-                sent_names, notes = [], []
-                try:
-                    uploads = []
-                    for it, number in jobs:
-                        files = gcode_for(it)
-                        numbers = [min(number, len(files))] if number else range(1, len(files) + 1)
-                        uploads += [(it, n, files) for n in numbers]
-                    for index, (it, number, files) in enumerate(uploads, start=1):
-                        out = it.output
-                        name = out.stem + (f" - plate {number}" if len(files) > 1 else "") + ".gcode"
-                        upload = self.scratch("send") / name
-                        try:
-                            shutil.copyfile(files[number - 1], upload)
-                            colours, materials = sendprint.gcode_filaments(upload)
-                            say("Starting the print…" if starting else
-                                f"Sending {index} of {len(uploads)}: {name}…" if len(uploads) > 1 else "Sending…")
-                            sent = sendprint.send(conn, upload, starting, colours, materials)
-                        finally:
-                            scratch.remove(upload.parent)   # sent (or not): the copy isn't needed
-                        sent_names.append(sent.file)
-                        notes += [n for n in sent.notes if n not in notes]
-                    if len(sent_names) > 1:
-                        text = (f"✓ Sent all {len(sent_names)} files to {target.label}, none started. "
-                                f"Start each from the printer's screen.")
-                    elif sent.started:
-                        watching = " Watch the start with Camera." if camera.kind_for(target) else ""
-                        text = f"✓ Printing {sent.file} on {target.label}.{watching}"
-                    else:
-                        text = f"✓ Sent {sent.file} to {target.label}. Start it from the printer's screen."
-                    if notes:
-                        text += "\n⚠ " + "\n⚠ ".join(notes)
-                    say(text, OK_COLOUR if not notes else WARN_COLOUR)
-                    self.write(text.replace("\n", "\n  "))
-                    self.later(self.after_send)   # then watch it in the printer tab
-                except Exception as exc:  # anything: say so, never leave the window stuck
-                    problem = str(exc) if isinstance(exc, sendprint.SendError) else pipeline.explain(exc)
-                    done = f" ({len(sent_names)} sent before it stopped)" if sent_names else ""
-                    say(f"✗ {problem}{done}", FAIL_COLOUR)
-                finally:
-                    self.later(lambda: send.winfo_exists() and send.configure(state="normal"))
-            threading.Thread(target=work, daemon=True).start()
+                uploads, sent = [], None
+                for it, number in jobs:
+                    files = gcode_for(it)
+                    numbers = [min(number, len(files))] if number else range(1, len(files) + 1)
+                    uploads += [(it, n, files) for n in numbers]
+                for index, (it, number, files) in enumerate(uploads, start=1):
+                    out = it.output
+                    name = out.stem + (f" - plate {number}" if len(files) > 1 else "") + ".gcode"
+                    upload = self.scratch("send") / name
+                    try:
+                        shutil.copyfile(files[number - 1], upload)
+                        colours, materials = sendprint.gcode_filaments(upload)
+                        say("Starting the print…" if starting else
+                            f"Sending {index} of {len(uploads)}: {name}…" if len(uploads) > 1 else "Sending…")
+                        sent = sendprint.send(conn, upload, starting, colours, materials)
+                    finally:
+                        scratch.remove(upload.parent)   # sent (or not): the copy isn't needed
+                    sent_names.append(sent.file)
+                    notes.extend(n for n in sent.notes if n not in notes)
+                return sent
+
+            def sent_all(sent):
+                if len(sent_names) > 1:
+                    text = (f"✓ Sent all {len(sent_names)} files to {target.label}, none started. "
+                            f"Start each from the printer's screen.")
+                elif sent.started:
+                    watching = " Watch the start with Camera." if camera.kind_for(target) else ""
+                    text = f"✓ Printing {sent.file} on {target.label}.{watching}"
+                else:
+                    text = f"✓ Sent {sent.file} to {target.label}. Start it from the printer's screen."
+                if notes:
+                    text += "\n⚠ " + "\n⚠ ".join(notes)
+                say(text, OK_COLOUR if not notes else WARN_COLOUR)
+                self.write(text.replace("\n", "\n  "))
+                sending_over()
+                self.after_send()   # then watch it in the printer tab
+
+            def not_sent(exc):  # anything: say so, never leave the window stuck
+                problem = str(exc) if isinstance(exc, sendprint.SendError) else pipeline.explain(exc)
+                before = f" ({len(sent_names)} sent before it stopped)" if sent_names else ""
+                say(f"✗ {problem}{before}", FAIL_COLOUR)
+                sending_over()
+
+            def sending_over():
+                if send.winfo_exists():
+                    send.configure(state="normal")
+
+            self.background(work, done=sent_all, failed=not_sent)
         send.configure(command=go)
         win.bind("<Escape>", lambda e: win.destroy())
         self.send_vars = {"host": host, "serial": serial, "check": check, "start": start, "plate": plate,
@@ -1792,10 +1803,9 @@ class App:
         if kind == camera.WEBRTC and self.cam_closed_by_user == (target.key, host):
             return
 
-        def work():
-            up = camera.online(kind, host)
-            self.later(lambda: self.camera_available(want if up and want == self.camera_wanted() else None))
-        threading.Thread(target=work, daemon=True).start()
+        self.background(lambda: camera.online(kind, host),
+                        done=lambda up: self.camera_available(
+                            want if up and want == self.camera_wanted() else None))
 
     # --- tabs ---------------------------------------------------------------
 
@@ -1944,18 +1954,18 @@ class App:
         shown_job = self.screen_thumb_job
 
         def work():
+            if conn.kind == "creality":
+                status = screen.Status.from_k1(sendprint.creality_status(conn), conn.host)
+            else:
+                status = screen.Status.from_detail(sendprint.flashforge_detail(conn))
             thumb = None
-            try:
-                if conn.kind == "creality":
-                    status = screen.Status.from_k1(sendprint.creality_status(conn), conn.host)
-                else:
-                    status = screen.Status.from_detail(sendprint.flashforge_detail(conn))
-                if status.busy and status.thumb_url and status.job != shown_job:
-                    thumb = (status.job, sendprint.flashforge_thumbnail(status.thumb_url))
-            except Exception as exc:  # no reply, wrong check code...: say so, keep asking
-                status = str(exc) or type(exc).__name__
-            self.later(lambda: self.screen_shown(status, conn, thumb))
-        threading.Thread(target=work, daemon=True).start()
+            if status.busy and status.thumb_url and status.job != shown_job:
+                thumb = (status.job, sendprint.flashforge_thumbnail(status.thumb_url))
+            return status, thumb
+
+        # no reply, wrong check code...: say so, keep asking
+        self.background(work, done=lambda found: self.screen_shown(found[0], conn, found[1]),
+                        failed=lambda exc: self.screen_shown(str(exc) or type(exc).__name__, conn))
 
     def screen_clear(self):
         """OK on the printer's "finished" or "cancelled" message, from here: only once
@@ -1971,15 +1981,9 @@ class App:
                 icon="warning", parent=self.root):
             return
 
-        def work():
-            try:
-                sendprint.flashforge_clear(conn)
-            except Exception as exc:  # refused or no reply: say so on the screen
-                text = f"Not cleared: {exc}"
-                self.later(lambda: self.screen_conn is conn and self.screen.offline(text, self.screen_model))
-                return
-            self.later(lambda: self.screen_conn is conn and self.screen_poll())
-        threading.Thread(target=work, daemon=True).start()
+        self.background(lambda: sendprint.flashforge_clear(conn),
+                        done=lambda _: self.screen_conn is conn and self.screen_poll(),
+                        failed=lambda exc: self.screen_refused(conn, f"Not cleared: {exc}"))
 
     _ASK = {
         "pause": ("Pause the print?", "The printer stops where it is and waits. Resume it from here or from the "
@@ -2002,21 +2006,23 @@ class App:
                 return
 
         def work():
-            try:
-                if conn.kind == "creality":
-                    sendprint.creality_set(conn, **{"light_on": {"lightSw": 1}, "light_off": {"lightSw": 0},
-                                                    "pause": {"pause": 1}, "resume": {"pause": 0},
-                                                    "cancel": {"stop": 1}}[action])
-                elif action in ("light_on", "light_off"):
-                    sendprint.flashforge_light(conn, action == "light_on")
-                else:
-                    sendprint.flashforge_job(conn, action)
-            except Exception as exc:  # refused or no reply: say so on the screen
-                text = f"Not done: {exc}"
-                self.later(lambda: self.screen_conn is conn and self.screen.offline(text, self.screen_model))
-                return
-            self.later(lambda: self.screen_conn is conn and self.screen_poll())
-        threading.Thread(target=work, daemon=True).start()
+            if conn.kind == "creality":
+                sendprint.creality_set(conn, **{"light_on": {"lightSw": 1}, "light_off": {"lightSw": 0},
+                                                "pause": {"pause": 1}, "resume": {"pause": 0},
+                                                "cancel": {"stop": 1}}[action])
+            elif action in ("light_on", "light_off"):
+                sendprint.flashforge_light(conn, action == "light_on")
+            else:
+                sendprint.flashforge_job(conn, action)
+
+        # refused or no reply: say so on the screen
+        self.background(work, done=lambda _: self.screen_conn is conn and self.screen_poll(),
+                        failed=lambda exc: self.screen_refused(conn, f"Not done: {exc}"))
+
+    def screen_refused(self, conn, text: str):
+        """the printer said no, or didn't answer: say so on its screen"""
+        if self.screen_conn is conn:
+            self.screen.offline(text, self.screen_model)
 
     def screen_shown(self, status, conn, thumb=None):
         """a reply for the printer still shown: draw it, make room for it, and say when a print ends"""
@@ -2129,12 +2135,17 @@ class App:
 
         def work():
             hwnd = dock.wait_for_window(title, 20, stopped=lambda: self.cam_app is not app)
-            if hwnd and self.cam_app is app and dock.embed(hwnd, parent):
-                self.cam_hwnd = hwnd
+            return hwnd if hwnd and self.cam_app is app and dock.embed(hwnd, parent) else None
+
+        def done(hwnd):
+            if self.cam_app is not app:
                 return
-            # it stays a window of its own, beside PlateShift
-            self.later(lambda: self.cam_app is app and self.camera_undocked())
-        threading.Thread(target=work, daemon=True).start()
+            if hwnd:
+                self.cam_hwnd = hwnd
+            else:   # it stays a window of its own, beside PlateShift
+                self.camera_undocked()
+
+        self.background(work, done=done)
 
     def camera_undocked(self):
         self.cam_host.pack_forget()
@@ -2144,12 +2155,12 @@ class App:
     def camera_refit(self):
         hwnd, parent = self.cam_hwnd, self.cam_host.winfo_id()
         if hwnd and dock.alive(hwnd):
-            threading.Thread(target=dock.fit, args=(hwnd, parent), daemon=True).start()
+            self.background(lambda: dock.fit(hwnd, parent), failed=_ignore)
 
     def camera_close_app(self):
         app, self.cam_app, self.cam_hwnd = self.cam_app, None, None
         if app is not None:
-            threading.Thread(target=app.close, daemon=True).start()
+            self.background(app.close, failed=_ignore)
 
     def quit(self):
         """closing PlateShift closes its camera window too, and stops a run part way: a test
@@ -2466,13 +2477,11 @@ class App:
         self.update_keeper()
 
         def load():
-            try:
-                located, lib = self.library(target)
-                choices = process_choices(lib, located)
-            except Exception:  # no profiles: automatic is all there is, and converting says why
-                return
-            self.later(lambda: self.show_processes(target, choices))
-        threading.Thread(target=load, daemon=True).start()
+            located, lib = self.library(target)
+            return process_choices(lib, located)
+
+        # no profiles: automatic is all there is, and converting says why
+        self.background(load, done=lambda choices: self.show_processes(target, choices), failed=_ignore)
 
     def show_processes(self, target, choices: list[dict]):
         if target.key != self.target().key:

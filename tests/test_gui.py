@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import shutil
 import sys
 import tempfile
-import re
 import time
 import unittest
 import zipfile
@@ -806,6 +806,22 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: failed)
         self.assertIsInstance(failed[0], ZeroDivisionError)
 
+    def test_threads_start_only_in_background(self):
+        # one way to work off the window's thread, so every answer comes back the same way
+        import ast
+
+        from plateshift import gui
+        source = Path(gui.__file__).read_text(encoding="utf-8")
+        starts = []
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                    and node.func.attr == "Thread":
+                starts.append(node.lineno)
+        background = next(n for n in ast.walk(ast.parse(source))
+                          if isinstance(n, ast.FunctionDef) and n.name == "background")
+        outside = [line for line in starts if not background.lineno <= line <= background.end_lineno]
+        self.assertEqual(outside, [], f"threads started outside App.background at lines {outside}")
+
     def test_a_new_file_shows_on_the_convert_tab(self):
         # converting opens the log; a file dropped, opened with PlateShift or just downloaded
         # after that must bring its colour panel into view, not build it behind the log
@@ -945,8 +961,9 @@ class WindowTests(unittest.TestCase):
         self.assertGreaterEqual(w, min(self.root.winfo_reqwidth(), self.root.winfo_screenwidth() - 40))
 
     def test_printer_screen_below_the_camera(self):
-        from plateshift import camera, jpeg
         from test_screen import PRINTING, THUMB
+
+        from plateshift import camera, jpeg
         app = self.app
         thumbs = []
 
@@ -1032,7 +1049,8 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(len(asked), count)
 
     def test_tells_you_when_a_print_ends(self):
-        from test_screen import PRINTING, IDLE
+        from test_screen import IDLE, PRINTING
+
         from plateshift import screen as screen_module
         app = self.app
         told = []
@@ -1113,6 +1131,7 @@ class WindowTests(unittest.TestCase):
         calls = []
         app.fit_window = lambda: calls.append(1)
         from test_screen import PRINTING
+
         from plateshift import screen
         app.screen_conn = object()
         app.screen_shown(screen.Status.from_detail(PRINTING), app.screen_conn)
@@ -1679,6 +1698,7 @@ class ScreenScaleTests(unittest.TestCase):
     def test_windows_is_told_before_the_window_opens(self):
         import ctypes
         from unittest import mock
+
         import plateshift.gui as gui
         calls = []
 
@@ -1703,6 +1723,7 @@ class ScreenScaleTests(unittest.TestCase):
 
     def test_scale_from_the_screens_dots_per_inch(self):
         from unittest import mock
+
         import plateshift.gui as gui
 
         class Root:
