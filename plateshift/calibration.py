@@ -1,0 +1,364 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Calibrating colour prints for the filaments you have.
+
+A colour database says what colour each stack of thin layers prints as. The bundled
+ones were measured with one brand's filaments; this makes your own:
+
+1. make_card / build_card: a card of every stack your filaments can make (4 colours,
+   5 layers: 1,024 swatches) on a white base, with a wide white border, a dark mark
+   in each corner and a second mark beside the top left one, so its way up is known.
+2. read_photo: a phone photo of the printed card, and where its four corner marks
+   are in the picture. The picture is straightened (a perspective transform from the
+   marks), the white border is sampled all the way round to take out the light's
+   colour and any unevenness, and the middle of each swatch is measured.
+3. save_colordb: the colours, as a database colour prints can use.
+
+The card's layout and the reading follow ChromaPrint3D's calibration (Apache-2.0,
+(c) neroued); the code is PlateShift's own."""
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import colourprint
+from .colordb import DEFAULT_HEX, Channel, ColorDB, Entry
+from .colour import lab_to_srgb, srgb_to_lab
+from .colourmatch import RecipeMap
+
+# the card sits this far from the bed's right edge, leaving the left for the prime tower
+BED_EDGE = 10.0
+
+# the white filament is taken as this colour: the photo's white border is made to show it
+# (white PLA measures about L* 94-96 and close to neutral)
+WHITE_LAB = (95.0, 0.0, 0.0)
+
+
+class CalibrationError(ValueError):
+    pass
+
+
+def recipes(channels: int, layers: int) -> list[tuple[int, ...]]:
+    """every stack of `layers` layers from `channels` filaments, top layer first; the
+    last layer (the bottom one) changes fastest"""
+    found = []
+    for index in range(channels ** layers):
+        recipe = [0] * layers
+        for k in range(layers):
+            recipe[layers - 1 - k] = (index // channels ** k) % channels
+        found.append(tuple(recipe))
+    return found
+
+
+@dataclass
+class Layout:
+    """sizes in the card's pixels, each pixel_mm square (a line width)"""
+    pixel_mm: float = 0.42
+    tile: int = 8         # a swatch: 3.4 mm, still 60 or so pixels across in a phone photo
+    gap: int = 2          # white between swatches
+    border: int = 20      # the white border, the photo's colour reference
+    marker: int = 10      # the dark corner marks
+
+
+@dataclass
+class Card:
+    channels: list[Channel]          # in toolhead order
+    layers: int = 5
+    base_layers: int = 10
+    layer_height: float = 0.08
+    base_channel: int = 0
+    layout: Layout = field(default_factory=Layout)
+    material: str = "PLA"
+
+    def __post_init__(self):
+        self.recipes = recipes(len(self.channels), self.layers)
+        self.cols = math.ceil(math.sqrt(len(self.recipes)))
+        self.rows = math.ceil(len(self.recipes) / self.cols)
+
+    @property
+    def dark_channel(self) -> int:
+        """the darkest filament: the marks are printed in it"""
+        return min(range(len(self.channels)), key=lambda i: srgb_to_lab(_rgb(self.channels[i].hex))[0])
+
+    @property
+    def size_px(self) -> tuple[int, int]:
+        lay = self.layout
+        return (2 * lay.border + self.cols * lay.tile + (self.cols - 1) * lay.gap,
+                2 * lay.border + self.rows * lay.tile + (self.rows - 1) * lay.gap)
+
+    @property
+    def size_mm(self) -> tuple[float, float]:
+        w, h = self.size_px
+        return w * self.layout.pixel_mm, h * self.layout.pixel_mm
+
+    def tile_box(self, index: int) -> tuple[float, float, float, float]:
+        """(left, top, right, bottom) of a swatch, in card pixels"""
+        lay = self.layout
+        row, col = divmod(index, self.cols)
+        x0 = lay.border + col * (lay.tile + lay.gap)
+        y0 = lay.border + row * (lay.tile + lay.gap)
+        return x0, y0, x0 + lay.tile, y0 + lay.tile
+
+    def marker_centres(self) -> list[tuple[float, float]]:
+        """top left, top right, bottom right, bottom left: the order the corners are clicked"""
+        w, h = self.size_px
+        b = self.layout.border / 2
+        return [(b, b), (w - b, b), (w - b, h - b), (b, h - b)]
+
+    def notch_centre(self) -> tuple[float, float]:
+        """the second mark, beside the top left one: which way up the card is"""
+        b = self.layout.border / 2
+        return b + 2 * self.layout.marker, b
+
+    def in_marker(self, u: float, v: float) -> bool:
+        half = self.layout.marker / 2
+        return any(abs(u - x) < half and abs(v - y) < half
+                   for x, y in [*self.marker_centres(), self.notch_centre()])
+
+    def recipe_map(self) -> RecipeMap:
+        """the card as a picture of stacks: white everywhere, swatches and marks on it"""
+        w, h = self.size_px
+        white = tuple([self.base_channel] * self.layers)
+        dark = tuple([self.dark_channel] * self.layers)
+        cells: list = [white] * (w * h)
+        for i, recipe in enumerate(self.recipes):
+            x0, y0, x1, y1 = (int(n) for n in self.tile_box(i))
+            for y in range(y0, y1):
+                cells[y * w + x0:y * w + x1] = [recipe] * (x1 - x0)
+        half = self.layout.marker // 2
+        for cx, cy in [*self.marker_centres(), self.notch_centre()]:
+            for y in range(int(cy) - half, int(cy) + half):
+                for x in range(int(cx) - half, int(cx) + half):
+                    cells[y * w + x] = dark
+        return RecipeMap(w, h, cells, [(50.0, 0.0, 0.0)] * (w * h))
+
+    def to_json(self) -> dict:
+        lay = self.layout
+        return {"kind": "plateshift colour calibration card", "version": 1, "material": self.material,
+                "channels": [{"color": c.colour, "material": c.material, "hex_color": c.hex} for c in self.channels],
+                "layers": self.layers, "base_layers": self.base_layers, "layer_height_mm": self.layer_height,
+                "base_channel_idx": self.base_channel,
+                "layout": {"pixel_mm": lay.pixel_mm, "tile": lay.tile, "gap": lay.gap, "border": lay.border,
+                           "marker": lay.marker}}
+
+    @classmethod
+    def from_json(cls, data: dict) -> Card:
+        try:
+            channels = [Channel(str(c["color"]), str(c.get("material", "")), str(c["hex_color"]))
+                        for c in data["channels"]]
+            return cls(channels, int(data["layers"]), int(data["base_layers"]), float(data["layer_height_mm"]),
+                       int(data["base_channel_idx"]), Layout(**data["layout"]), str(data.get("material", "PLA")))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise CalibrationError(f"not a calibration card's description ({exc})") from None
+
+
+def _rgb(colour: str) -> tuple[int, int, int]:
+    text = colour.lstrip("#")
+    return int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
+
+
+def make_card(loaded: list[str], material: str = "PLA", layers: int = 5) -> Card:
+    """a card for the filaments loaded, toolhead 1 first ("white", "red", ...)"""
+    names = [n.strip() for n in loaded if n.strip()]
+    if "white" not in [n.lower() for n in names]:
+        raise CalibrationError("One of the filaments must be white: the card's base and border are printed in it, "
+                               "and the photo is measured against it.")
+    channels = [Channel(n.title(), material, DEFAULT_HEX.get(n.lower(), "#808080")) for n in names]
+    base = [n.lower() for n in names].index("white")
+    return Card(channels, layers=layers, base_channel=base, material=material)
+
+
+def build_card(card: Card, path: Path) -> Path:
+    """the card as a project to convert and print, with its description beside it"""
+    db = ColorDB(f"Calibration card ({', '.join(c.colour for c in card.channels)})", card.channels,
+                 [Entry(WHITE_LAB, tuple([card.base_channel] * card.layers))], card.layers, card.base_layers,
+                 card.base_channel, card.layer_height, card.layout.pixel_mm)
+    width = card.size_mm[0]
+    path = colourprint.build(card.recipe_map(), db, Path(path), pixel=card.layout.pixel_mm, name="Calibration card",
+                             centre=(colourprint.BED - BED_EDGE - width / 2, colourprint.BED / 2))
+    Path(str(path) + ".card.json").write_text(json.dumps(card.to_json(), indent=1), encoding="utf-8")
+    return path
+
+
+# --- straightening the photo ----------------------------------------------------
+
+def _solve(matrix: list[list[float]], values: list[float]) -> list[float]:
+    """Gaussian elimination with partial pivoting"""
+    n = len(values)
+    a = [row[:] + [values[i]] for i, row in enumerate(matrix)]
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(a[r][col]))
+        if abs(a[pivot][col]) < 1e-12:
+            raise CalibrationError("the four corners don't make a card shape: are two of them the same point?")
+        a[col], a[pivot] = a[pivot], a[col]
+        for r in range(n):
+            if r != col:
+                f = a[r][col] / a[col][col]
+                a[r] = [x - f * y for x, y in zip(a[r], a[col], strict=True)]
+    return [a[i][n] / a[i][i] for i in range(n)]
+
+
+def homography(src, dst) -> list[float]:
+    """the perspective transform taking four points to four others, as 9 numbers row by row"""
+    rows, values = [], []
+    for (x, y), (u, v) in zip(src, dst, strict=True):
+        rows.append([x, y, 1, 0, 0, 0, -u * x, -u * y])
+        values.append(u)
+        rows.append([0, 0, 0, x, y, 1, -v * x, -v * y])
+        values.append(v)
+    return [*_solve(rows, values), 1.0]
+
+
+def apply(h: list[float], x: float, y: float) -> tuple[float, float]:
+    w = h[6] * x + h[7] * y + h[8]
+    return (h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w
+
+
+# --- reading the photo ------------------------------------------------------------
+
+def _load(path: Path):
+    """(width, height, get(x, y) -> (r, g, b)) of a PNG or JPEG"""
+    from . import jpeg, thumbnails
+    try:
+        data = Path(path).read_bytes()
+    except OSError as exc:
+        raise CalibrationError(f"Can't read {Path(path).name}: {exc.strerror or exc}") from None
+    try:
+        w, h, rgba = thumbnails.decode(data)
+        return w, h, lambda x, y: tuple(rgba[(y * w + x) * 4:(y * w + x) * 4 + 3])
+    except Exception:  # noqa: BLE001  (not a PNG it reads: a JPEG, perhaps)
+        pass
+    try:
+        w, h, rgb = jpeg.decode_fast(data, scale=1) if jpeg.fast_available() else jpeg.decode(data, scale=1)
+    except Exception as exc:  # noqa: BLE001
+        raise CalibrationError(f"{Path(path).name} isn't a photo PlateShift can read ({exc}): save it as a "
+                               "JPEG or PNG") from None
+    return w, h, lambda x, y: tuple(rgb[(y * w + x) * 3:(y * w + x) * 3 + 3])
+
+
+def _linear(c: float) -> float:
+    c /= 255
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+_LIN = [_linear(i) for i in range(256)]
+
+
+class _Photo:
+    def __init__(self, path: Path):
+        self.w, self.h, self.get = _load(path)
+
+    def linear(self, x: float, y: float) -> list[float] | None:
+        """the light at a point, averaged over the 3 x 3 pixels round it; None outside the photo"""
+        cx, cy = int(x), int(y)
+        if not (1 <= cx < self.w - 1 and 1 <= cy < self.h - 1):
+            return None
+        total = [0.0, 0.0, 0.0]
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                r, g, b = self.get(cx + dx, cy + dy)
+                total[0] += _LIN[r]
+                total[1] += _LIN[g]
+                total[2] += _LIN[b]
+        return [t / 9 for t in total]
+
+
+def _turnings(corners):
+    """the corners as clicked, put clockwise (a photo of the card's top is never mirrored, so
+    corners clicked the other way round are only in reverse), started from each of the four"""
+    order = list(corners)
+    area = sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(order, order[1:] + order[:1], strict=True))
+    if area < 0:     # anticlockwise on screen, where y grows downwards
+        order = order[::-1]
+    return [order[k:] + order[:k] for k in range(4)]
+
+
+def _brightness(colour: list[float] | None) -> float:
+    return 9.0 if colour is None else 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2]
+
+
+def _fit_plane(points: list[tuple[float, float, float]]) -> list[float]:
+    """least squares a + b u + c v + d u v through (u, v, value)"""
+    m = [[0.0] * 4 for _ in range(4)]
+    rhs = [0.0] * 4
+    for u, v, value in points:
+        terms = (1.0, u, v, u * v)
+        for i in range(4):
+            rhs[i] += terms[i] * value
+            for j in range(4):
+                m[i][j] += terms[i] * terms[j]
+    return _solve(m, rhs)
+
+
+def read_photo(path: Path, corners, card: Card) -> list[tuple[float, float, float]]:
+    """each swatch's colour (Lab), in the card's order. corners: where the four corner marks
+    are in the photo, clicked round the card in either direction from any of them"""
+    if len(corners) != 4:
+        raise CalibrationError("Click the four corner marks.")
+    shot = _Photo(path)
+    # which corner is which: the notch beside the top left mark is dark, plain border isn't
+    best = min(_turnings(corners), key=lambda order: _brightness(
+        shot.linear(*apply(homography(card.marker_centres(), order), *card.notch_centre()))))
+    to_photo = homography(card.marker_centres(), best)
+    width, height = card.size_px
+    lay = card.layout
+    # the white border, all the way round: a line just inside the card's edge and one just
+    # outside the swatches, both clear of the marks between them
+    samples = []
+    steps = 4 * max(card.cols, 6)
+    for inset in (lay.border / 2 - lay.marker / 2 - 2.5, lay.border - lay.gap):
+        for k in range(steps + 1):
+            t = k / steps
+            for u, v in ((inset + t * (width - 2 * inset), inset), (inset + t * (width - 2 * inset), height - inset),
+                         (inset, inset + t * (height - 2 * inset)), (width - inset, inset + t * (height - 2 * inset))):
+                if card.in_marker(u, v):
+                    continue
+                colour = shot.linear(*apply(to_photo, u, v))
+                if colour is not None:
+                    samples.append((u / width, v / height, colour))
+    if len(samples) < 8:
+        raise CalibrationError("Too little of the card's white border is in the photo: take it with all of the "
+                               "card in view.")
+    planes = [_fit_plane([(u, v, c[k]) for u, v, c in samples]) for k in range(3)]
+    white = [_linear(c) for c in lab_to_srgb(WHITE_LAB)]
+    labs = []
+    for i in range(len(card.recipes)):
+        x0, y0, x1, y1 = card.tile_box(i)
+        values: list[list[float]] = [[], [], []]
+        for a in range(5):
+            for b in range(5):
+                u = x0 + (x1 - x0) * (0.25 + 0.5 * a / 4)
+                v = y0 + (y1 - y0) * (0.25 + 0.5 * b / 4)
+                colour = shot.linear(*apply(to_photo, u, v))
+                if colour is not None:
+                    for k in range(3):
+                        values[k].append(colour[k])
+        if not values[0]:
+            raise CalibrationError("Part of the card is outside the photo: take it with all of the card in view.")
+        cu, cv = (x0 + x1) / 2 / width, (y0 + y1) / 2 / height
+        rgb = []
+        for k in range(3):
+            measured = sorted(values[k])[len(values[k]) // 2]
+            p0, pu, pv, puv = planes[k]
+            lit = max(1e-6, p0 + pu * cu + pv * cv + puv * cu * cv)
+            level = max(0.0, min(1.0, measured / lit * white[k]))
+            rgb.append(round(255 * (12.92 * level if level <= 0.0031308 else 1.055 * level ** (1 / 2.4) - 0.055)))
+        labs.append(srgb_to_lab(tuple(rgb)))   # type: ignore[arg-type]
+    return labs
+
+
+def save_colordb(card: Card, labs, path: Path, name: str = "") -> Path:
+    """the measured colours as a colour database, in the same form as the bundled ones"""
+    data = {
+        "name": name or "My " + ", ".join(c.colour.lower() for c in card.channels),
+        "made_by": "PlateShift calibration",
+        "max_color_layers": card.layers, "base_layers": card.base_layers, "base_channel_idx": card.base_channel,
+        "layer_height_mm": card.layer_height, "line_width_mm": card.layout.pixel_mm, "layer_order": "Top2Bottom",
+        "palette": [{"color": c.colour, "material": c.material, "hex_color": c.hex} for c in card.channels],
+        "entries": [{"lab": [round(x, 3) for x in lab], "recipe": list(recipe)}
+                    for lab, recipe in zip(labs, card.recipes, strict=True)],
+    }
+    path = Path(path)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path

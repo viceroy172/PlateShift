@@ -219,10 +219,12 @@ def _settings(db: ColorDB, pixel: float, heads: list[int]) -> dict:
 
 
 def build(rmap: RecipeMap, db: ColorDB, path: Path, pixel: float | None = None,
-          name: str = "Colour print", heads: list[int] | None = None) -> Path:
+          name: str = "Colour print", heads: list[int] | None = None,
+          centre: tuple[float, float] | None = None) -> Path:
     """write the project: one object, a part per filament used and one for the base.
     heads: the toolhead (from 1) for each of the database's colours; in its order if not given"""
     heads = heads or [i + 1 for i in range(len(db.channels))]
+    cx, cy = centre or (BED / 2, BED / 2)   # where it sits on the bed
     pixel = pixel or db.line_width
     layer = db.layer_height
     name = escape(name)
@@ -254,7 +256,7 @@ def build(rmap: RecipeMap, db: ColorDB, path: Path, pixel: float | None = None,
              f' <metadata name="Title">{name}</metadata>\n'
              f' <resources>\n  <object id="{main_id}" type="model">\n   <components>\n'
              f'{"".join(components)}   </components>\n  </object>\n </resources>\n'
-             f' <build>\n  <item objectid="{main_id}" transform="1 0 0 0 1 0 0 0 1 {BED / 2:g} {BED / 2:g} 0" '
+             f' <build>\n  <item objectid="{main_id}" transform="1 0 0 0 1 0 0 0 1 {cx:g} {cy:g} 0" '
              'printable="1"/>\n </build>\n</model>\n')
     model_rels = ('<?xml version="1.0" encoding="UTF-8"?>\n'
                   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'

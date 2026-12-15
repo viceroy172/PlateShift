@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import sys
 import tempfile
 from pathlib import Path
 
-from . import REPO_URL, __version__, changes, colordb, colourmatch, colourprint, inputs, pipeline
+from . import REPO_URL, __version__, calibration, changes, colordb, colourmatch, colourprint, inputs, pipeline
 from .convert import (SPLIT, ConversionError, ConvertOptions, analyse, parse_plates, plate_names, process_choices,
                       default_output, swap_layout, unique_output)
 from .price import cost_lines, parse_price, regional_currency
@@ -134,6 +135,27 @@ def build_parser() -> argparse.ArgumentParser:
     col.add_argument("-t", "--test-slice", action="store_true", help="slice the result to check it works")
     col.add_argument("--profiles", type=Path, help="folder holding <Vendor>/machine, process, filament")
     col.set_defaults(changes=False, currency=None)
+
+    cal = sub.add_parser("calibrate", help="measure colour prints for your own filaments: print a card of "
+                                           "every stack, photograph it, read the photo")
+    steps = cal.add_subparsers(dest="step", required=True)
+    card = steps.add_parser("card", help="make the calibration card for the filaments loaded")
+    card.add_argument("--loaded", required=True, metavar="WHITE,RED,...",
+                      help="the colours loaded, toolhead 1 first, e.g. white,red,yellow,blue (one must be white)")
+    card.add_argument("--material", default="PLA", help="PLA or PETG (default: PLA)")
+    card.add_argument("--layers", type=int, default=5, help=argparse.SUPPRESS)   # small cards, for tests
+    card.add_argument("-p", "--printer", default="c5p", choices=sorted(BY_KEY), help="target printer (default: c5p)")
+    card.add_argument("-o", "--output", type=Path, help="output file (default: in this folder)")
+    card.add_argument("-t", "--test-slice", action="store_true", help="slice the result to check it works")
+    card.add_argument("--profiles", type=Path, help="folder holding <Vendor>/machine, process, filament")
+    card.set_defaults(changes=False, currency=None)
+    read = steps.add_parser("read", help="turn a photo of the printed card into your own colour database")
+    read.add_argument("photo", type=Path, help="the photo: JPEG or PNG, taken from above in daylight, no flash")
+    read.add_argument("--card", required=True, type=Path, help='the card\'s description, "<card>.3mf.card.json"')
+    read.add_argument("--corners", required=True, metavar='"X,Y X,Y X,Y X,Y"',
+                      help="where the four corner marks are in the photo, in its pixels, going round the card")
+    read.add_argument("--name", default="", help="what to call the colours (default: from the filaments)")
+    read.add_argument("-o", "--output", type=Path, help="the database file (default: beside the photo)")
 
     sub.add_parser("printers", help="list target printers")
     fil = sub.add_parser("filaments", help="list filament presets for a printer")
@@ -323,10 +345,66 @@ def _colourprint(args, target, lib) -> int:
     return 0 if all(r.ok for r in results) else 1
 
 
+def _calibrate_card(args, target, lib) -> int:
+    try:
+        card = calibration.make_card(args.loaded.split(","), args.material, layers=args.layers)
+    except calibration.CalibrationError as exc:
+        _err(exc)
+        return 2
+    if len(card.channels) > target.toolheads:
+        _err(f"The {target.label} holds {target.toolheads} filament(s); the card needs {len(card.channels)} at once.")
+        return 2
+    tester = test_slicer({s.label: s for s in find_slicers()}, target) if args.test_slice else None
+    names = ", ".join(c.colour for c in card.channels)
+    named = Path(f"PlateShift calibration card ({names.lower()}).3mf")
+    output = args.output or default_output(Path.cwd() / named.name, target)
+    w, h = card.size_mm
+    print(f"Calibration card: {len(card.recipes)} swatches, {w:.0f} x {h:.0f} mm")
+    word = target.slot_word.lower()
+    for n, channel in enumerate(card.channels, start=1):
+        print(f"  {word} {n}: {channel.colour}")
+    with tempfile.TemporaryDirectory(prefix="plateshift-card-") as tmp:
+        source = calibration.build_card(card, Path(tmp) / named.name)
+        job = pipeline.Job(target, lib, ConvertOptions(), outputs={source: output}, overwrite=True, tester=tester)
+        results = pipeline.run_file(source, job, _Printed(args))
+    if not all(r.ok for r in results):
+        return 1
+    described = Path(str(output) + ".card.json")
+    described.write_text(json.dumps(card.to_json(), indent=1), encoding="utf-8")
+    print(f"\nPrint it, then photograph it from straight above in daylight, without flash, the whole card in view.\n"
+          f"Then: plateshift calibrate read PHOTO --card \"{described}\" --corners \"X,Y X,Y X,Y X,Y\"\n"
+          f"  (where the four dark corner marks are in the photo, in its pixels, going round the card)")
+    return 0
+
+
+def _calibrate_read(args) -> int:
+    try:
+        corners = [tuple(float(n) for n in point.split(",")) for point in args.corners.replace(";", " ").split()]
+        if len(corners) != 4 or any(len(c) != 2 for c in corners):
+            raise ValueError
+    except ValueError:
+        _err('Give the four corner marks, e.g. --corners "120,90 3100,80 3150,2950 90,2980".')
+        return 2
+    try:
+        card = calibration.Card.from_json(json.loads(args.card.read_text(encoding="utf-8")))
+        labs = calibration.read_photo(args.photo, corners, card)
+    except (calibration.CalibrationError, OSError, ValueError) as exc:
+        _err(exc)
+        return 2
+    output = args.output or args.photo.with_name(f"{args.photo.stem} colours.json")
+    calibration.save_colordb(card, labs, output, args.name)
+    loaded = ",".join(c.colour.lower() for c in card.channels)
+    print(f"Measured {len(labs)} swatches: {output}")
+    print(f'Use it with: plateshift colourprint PICTURE --db "{output}" --loaded {loaded}')
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "printers":
         return _printers()
+    if args.command == "calibrate" and args.step == "read":
+        return _calibrate_read(args)
     target = BY_KEY[args.printer]
     try:
         target, lib = _library(target, args.profiles)
@@ -341,4 +419,6 @@ def main(argv: list[str] | None = None) -> int:
         return _inspect(args.file, target, lib)
     if args.command == "colourprint":
         return _colourprint(args, target, lib)
+    if args.command == "calibrate":
+        return _calibrate_card(args, target, lib)
     return _convert(args, target, lib)
