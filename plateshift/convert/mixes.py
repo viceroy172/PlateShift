@@ -141,7 +141,7 @@ def _unmixed(plate_spans: dict[int, dict], mixes: list[Mix]) -> dict[int, dict]:
     parts = {m.number: [t for t, _ in m.parts] for m in mixes}
     out = {}
     for plate, spans in plate_spans.items():
-        new = {}
+        new: dict = {}
         for f, span in spans.items():
             for t in parts.get(f, [f]):
                 old = new.get(t)

@@ -16,6 +16,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from typing import BinaryIO
 
 HANDOVER_WAIT = 5.0   # seconds a second start waits for the open window to collect its files
 
@@ -35,7 +36,7 @@ class Instance:
     def __init__(self, base: Path):
         self.base = Path(base)
         self.folder = self.base / "handover"
-        self._lock = None   # the lock file, held open while this is the window
+        self._lock: BinaryIO | None = None   # the lock file, held open while this is the window
 
     def claim(self) -> bool:
         """True if this is the only window: the lock is held until release()"""

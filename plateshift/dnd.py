@@ -9,7 +9,7 @@ import sys
 WM_DROPFILES = 0x0233
 GWLP_WNDPROC = -4
 
-_keep = []  # window procs must outlive the window
+_keep: list = []  # window procs must outlive the window
 
 
 def enable(root, on_drop) -> bool:

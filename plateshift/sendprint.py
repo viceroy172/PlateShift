@@ -18,6 +18,7 @@ import socket
 import struct
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -136,7 +137,7 @@ def _flashforge_reply(code: int, data: bytes) -> dict:
         raise SendError("The printer sent a reply PlateShift can't read.")
     result = reply.get("code", reply.get("err", 0))
     try:
-        result = int(result)
+        result = int(result)  # type: ignore[arg-type]  # None and the like: caught below
     except (TypeError, ValueError):
         result = 0
     if result != 0:
@@ -231,7 +232,7 @@ class Mapping:
     slot_colour: str
 
 
-def flashforge_upload(conn: Connection, gcode: Path, start: bool, mappings: list[Mapping] = (),
+def flashforge_upload(conn: Connection, gcode: Path, start: bool, mappings: Sequence[Mapping] = (),
                       leveling: bool = False, progress=None) -> None:
     gcode = Path(gcode)
     listed = [{"toolId": m.tool, "slotId": m.slot, "materialName": m.material,
@@ -489,7 +490,8 @@ def gcode_used(gcode: Path) -> list[bool]:
 def gcode_filaments(gcode: Path) -> tuple[list[str], list[str]]:
     """(colours, materials) of the g-code's filaments, from the settings the slicer
     writes into it (at the end for orca and flash studio)"""
-    colours, materials = [], []
+    colours: list[str] = []
+    materials: list[str] = []
     try:
         with open(gcode, "rb") as fh:
             fh.seek(0, os.SEEK_END)
@@ -525,7 +527,8 @@ def flash_studio_printers(config_dirs: list[Path] | None = None) -> list[dict]:
         machines = conf.get("local_machines") or {}
         codes = conf.get("user_access_code") or {}
         for serial, code in codes.items():
-            info = machines.get(serial) if isinstance(machines.get(serial), dict) else {}
+            raw = machines.get(serial)
+            info: dict = raw if isinstance(raw, dict) else {}
             found.append({"serial": serial, "check_code": str(code), "name": str(info.get("dev_name") or ""),
                           "host": str(info.get("dev_ip") or "")})
     return found

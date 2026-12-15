@@ -109,11 +109,11 @@ def surface(cells: set[tuple[int, int, int]]) -> tuple[list[tuple[int, int, int]
     return vertices, triangles
 
 
-def _cells(rmap: RecipeMap, db: ColorDB) -> dict[str, set]:
+def _cells(rmap: RecipeMap, db: ColorDB) -> dict[str | int, set]:
     """part name -> its cubes (x, y, layer); y counts up from the picture's bottom row"""
     base = db.base_layers
     top = base + db.colour_layers - 1
-    parts: dict[str, set] = {"base": set()}
+    parts: dict[str | int, set] = {"base": set()}
     for n, recipe in enumerate(rmap.recipes):
         if recipe is None:
             continue
@@ -209,7 +209,7 @@ def build(rmap: RecipeMap, db: ColorDB, path: Path, pixel: float | None = None,
     for number, key in enumerate(order, start=1):
         if not parts[key]:
             continue
-        channel = db.base_channel if key == "base" else key
+        channel = db.base_channel if isinstance(key, str) else key
         info = db.channels[channel]
         label = escape(("Base" if key == "base" else info.colour) + (f" - {info.material}" if info.material else ""))
         meshes.append(_mesh_xml(number, parts[key], pixel, layer, db.base_layers, shift))

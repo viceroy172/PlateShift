@@ -8,6 +8,7 @@ in PlateShift's own drawing: nothing of the printer maker's artwork is copied.""
 
 from __future__ import annotations
 
+import functools
 import datetime
 import tkinter as tk
 import tkinter.font as tkfont
@@ -235,7 +236,8 @@ def _k1_status(cls, d: dict, host: str) -> "Status":
             raw = _K1_STATES.get(state, "preparing" if state == 0 else "ready")
     s = cls(model=str(d.get("model") or "Creality"), state=STATES.get(raw, raw.capitalize()),
             busy=raw in BUSY, raw=raw)
-    err = d.get("err") if isinstance(d.get("err"), dict) else {}
+    raw_err = d.get("err")
+    err: dict = raw_err if isinstance(raw_err, dict) else {}
     code = int(_number(err.get("errcode")) or 0)
     if code:
         s.error, s.error_text = f"Error {code}", str(err.get("value") or "The printer reports a problem")
@@ -265,7 +267,7 @@ def _k1_status(cls, d: dict, host: str) -> "Status":
     return s
 
 
-Status.from_k1 = classmethod(_k1_status)
+Status.from_k1 = classmethod(_k1_status)  # type: ignore[attr-defined]
 
 
 class Panel:
@@ -289,12 +291,12 @@ class Panel:
         row = self.controls = tk.Frame(self.frame, bg=BACK)
         self.buttons = {}
         for name, text in (("light", "Light"), ("pause", "Pause…"), ("resume", "Resume…"), ("cancel", "Cancel…")):
-            self.buttons[name] = tk.Button(row, text=text, command=lambda n=name: self._act(n), bg=TILE, fg=TEXT,
+            self.buttons[name] = tk.Button(row, text=text, command=functools.partial(self._act, name), bg=TILE, fg=TEXT,
                                            activebackground=ACCENT, activeforeground=HEAD, relief="flat",
                                            padx=self._px(8), pady=self._px(3), cursor="hand2")
         self.buttons["cancel"].configure(bg=ERROR)
-        self.light_on = None
-        self.thumb = None   # the job's picture, from the printer
+        self.light_on: bool | None = None
+        self.thumb: tk.PhotoImage | None = None   # the job's picture, from the printer
         family = tkfont.nametofont("TkDefaultFont").actual("family")
         # sizes in pixels (negative), like the layout: point sizes grow on a high-resolution
         # screen while the tiles don't, and the text would overlap
@@ -316,7 +318,7 @@ class Panel:
     def _text(self, x, y, text, font=None, fill=TEXT, anchor="nw"):
         self.canvas.create_text(x, y, text=text, font=font or self.small, fill=fill, anchor=anchor)
 
-    def _fit(self, text: str, font, width: int) -> str:
+    def _fit(self, text: str, font, width: float) -> str:
         width = width * self.k   # the font is already this screen's size
         if font.measure(text) <= width:
             return text
@@ -387,8 +389,10 @@ class Panel:
             if name in wanted:
                 self.buttons[name].pack(side="left", padx=(0, 4))
         if wanted and not self.controls.winfo_manager():
-            self.controls.pack(fill="x", padx=2, pady=(0, 4), before=self.clear_button
-                               if self.clear_button.winfo_manager() else None)
+            if self.clear_button.winfo_manager():
+                self.controls.pack(fill="x", padx=2, pady=(0, 4), before=self.clear_button)
+            else:
+                self.controls.pack(fill="x", padx=2, pady=(0, 4))
         elif not wanted:
             self.controls.pack_forget()
 

@@ -194,6 +194,7 @@ def run_file(source: Path, job: Job, events: Events | None = None, stop=None) ->
 
 def _test_slice(result: FileResult, job: Job, events: Events, stop) -> None:
     report = result.report
+    assert report is not None   # only a converted copy is test sliced
     events.slicing(result, job.tester)
     # what was sliced: if the project is changed in the slicer after this, sending slices it again
     result.sliced = testslice.stamp(report.output)

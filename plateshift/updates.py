@@ -22,7 +22,10 @@ _VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 
 def parse(text: str) -> tuple[int, int, int] | None:
     match = _VERSION.fullmatch(str(text).strip())
-    return tuple(int(n) for n in match.groups()) if match else None
+    if not match:
+        return None
+    major, minor, patch = (int(n) for n in match.groups())
+    return major, minor, patch
 
 
 def newer(latest: str, current: str = __version__) -> bool:

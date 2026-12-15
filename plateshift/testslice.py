@@ -185,7 +185,7 @@ _NOISE = ("opengl", "glfw", "glad", "placeable", "lost branch", "ff_crash_trace"
 
 
 def _why(log: str) -> str:
-    lines = [l.strip() for l in log.splitlines() if l.strip()]
+    lines = [text.strip() for text in log.splitlines() if text.strip()]
     for i, line in enumerate(lines):
         lower = line.lower()
         if ("error" in lower or "conflict" in lower) and not any(n in lower for n in _NOISE):

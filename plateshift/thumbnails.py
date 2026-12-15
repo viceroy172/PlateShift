@@ -113,7 +113,7 @@ def decode(data: bytes) -> tuple[int, int, bytearray]:
     return width, height, out
 
 
-def encode(width: int, height: int, rgba: bytes) -> bytes:
+def encode(width: int, height: int, rgba: bytes | bytearray) -> bytes:
     stride = width * 4
     raw = b"".join(b"\0" + bytes(rgba[y * stride:(y + 1) * stride]) for y in range(height))
 
@@ -189,8 +189,8 @@ def wanted_sizes(gcode: Path) -> list[tuple[int, int]]:
             settings[m.group(1).decode()] = m.group(2).decode("utf-8", "replace").strip()
     default = settings.get("thumbnails_format", "PNG").upper()
     sizes = []
-    for m in _SIZE.finditer(settings.get("thumbnails", "")):
-        w, h, kind = int(m.group(1)), int(m.group(2)), (m.group(3) or default).upper()
+    for size in _SIZE.finditer(settings.get("thumbnails", "")):
+        w, h, kind = int(size.group(1)), int(size.group(2)), (size.group(3) or default).upper()
         if kind == "PNG" and 0 < w <= MAX_SIDE and 0 < h <= MAX_SIDE and (w, h) not in sizes:
             sizes.append((w, h))
     return sizes

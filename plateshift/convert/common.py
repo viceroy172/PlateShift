@@ -132,7 +132,7 @@ class Warnings(list):
     def extend(self, items) -> None:
         super().extend(i if isinstance(i, Problem) else Problem(str(i)) for i in items)
 
-    def __iadd__(self, items):
+    def __iadd__(self, items):  # type: ignore[misc]  # adds Problems, as extend does
         self.extend(items)
         return self
 

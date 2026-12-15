@@ -361,10 +361,11 @@ class AppWindow:
         return self.process is not None and self.process.poll() is None
 
     def close(self) -> None:
-        if self.running:
-            self.process.terminate()
+        process = self.process
+        if process is not None and process.poll() is None:
+            process.terminate()
             try:
-                self.process.wait(timeout=3)
+                process.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                self.process.kill()
+                process.kill()
         self.process = None

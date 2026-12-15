@@ -173,7 +173,7 @@ def _linux() -> list[Slicer]:
             apps = _flatpaks()
         app = next((a for a in apps if re.search(flatpak_id, a, re.IGNORECASE)), None)
         if app:
-            found.append(Slicer(label, Path(shutil.which("flatpak")), ("run", app)))
+            found.append(Slicer(label, Path(shutil.which("flatpak") or "flatpak"), ("run", app)))
             continue
         images = []
         for d in _appimage_dirs():

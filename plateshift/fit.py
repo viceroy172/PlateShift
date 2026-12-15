@@ -65,7 +65,7 @@ def parse_objects(xml: str, path: str) -> dict:
         elif m.group(2) is not None and current:
             p = (float(m.group(2)), float(m.group(3)), float(m.group(4)))
             flat.append((p[0], p[1]))
-            if lo is None:
+            if lo is None or hi is None:
                 lo, hi = list(p), list(p)
             else:
                 for i in range(3):
@@ -186,7 +186,7 @@ def check(model_files: dict[str, str], main_path: str, plate_of: dict, plate_cen
           box, height: float, names: dict[str, str]) -> list[str]:
     """model_files: path -> xml. plate_centre(index) -> (x, y) of that plate's middle.
     an object too big for the printer also gets the scale that would fit it"""
-    warnings = []
+    warnings: list[str] = []
     width, depth = box[2] - box[0], box[3] - box[1]
     half_w, half_d = width / 2, depth / 2
     objects = _parse_all(model_files)

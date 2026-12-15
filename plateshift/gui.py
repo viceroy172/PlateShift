@@ -5,6 +5,7 @@ part; every name is here too, as it was when this was one file."""
 from __future__ import annotations
 
 from .ui import app as _app
+from .ui.app import App, main  # noqa: F401  (named here for readers and type checkers)
 from .ui import colours as _colours
 from .ui import common as _common
 from .ui import options as _options
@@ -19,4 +20,4 @@ del _module
 
 if __name__ == "__main__":
     import sys
-    sys.exit(main())  # noqa: F821  (from plateshift.ui.app)
+    sys.exit(main())

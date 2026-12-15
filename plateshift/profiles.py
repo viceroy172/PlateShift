@@ -28,7 +28,7 @@ META_KEYS = frozenset({
 
 SHARED_LIBRARY = "OrcaFilamentLibrary"
 
-_packed_cache: dict[Path, dict] = {}
+_packed_cache: dict[Path, dict | None] = {}
 
 
 def _packed(path: Path) -> dict | None:
@@ -85,7 +85,7 @@ USER_KINDS = ("filament", "process")  # never machine: those hold the printer's 
 
 def user_preset_dirs() -> list[tuple[str, Path]]:
     """(slicer name, user folder) for each slicer that keeps user presets as json"""
-    found = []
+    found: list[tuple[str, Path]] = []
     for base in _config_dirs():
         places = [("Flash Studio", base / "Orca-Flashforge" / "user"), ("OrcaSlicer", base / "OrcaSlicer" / "user")]
         # creality print keeps a folder per version: newest first
@@ -102,7 +102,7 @@ def _has_machine(root: Path, vendor: str, machine: str) -> bool:
     if (root / vendor / "machine" / f"{machine}.json").is_file():
         return True
     packed = _packed(root / f"{vendor}.opc") if (root / f"{vendor}.opc").is_file() else None
-    return bool(packed) and any(p["name"] == machine for p in packed["machine"])
+    return packed is not None and bool(packed) and any(p["name"] == machine for p in packed["machine"])
 
 
 def locate(target, candidates: list[Path] | None = None):
@@ -182,9 +182,9 @@ class ProfileLibrary:
             for name, preset in self._packed[kind].items():
                 for old in preset.get("renamed_from") or []:
                     self._renamed[kind].setdefault(old, name)
-        for label, folder in user_dirs or []:
+        for label, user_folder in user_dirs or []:
             for kind in USER_KINDS:
-                for path in sorted((folder / kind).glob("*.json")):
+                for path in sorted((user_folder / kind).glob("*.json")):
                     try:
                         name = self._load(path).get("name") or path.stem
                     except (OSError, ValueError):

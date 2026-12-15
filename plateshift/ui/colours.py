@@ -88,8 +88,6 @@ class Colours:
         self.plan_frame.pack(fill="both", expand=True)
         self.root.after_idle(self.fit_window)
 
-        word = target.slot_word
-        heads = [str(i) for i in range(1, target.toolheads + 1)]
         box = self.plan_box = ttk.LabelFrame(self.plan_frame, text=f" {source.name} ", padding=10)
         box.pack(fill="x")
         self.plate_labels = list(names) or ["Plate 1"]

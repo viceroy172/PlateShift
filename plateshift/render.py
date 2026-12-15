@@ -77,16 +77,16 @@ def triangles(model_files: dict[str, str], main_path: str, model_settings: str |
         return []
     floor = min(min(a[2], b[2], c[2]) for a, b, c, _, _ in found)
     out = []
-    for a, b, c, painted, base in found:
-        a, b, c = (a[0], a[1], a[2] - floor), (b[0], b[1], b[2] - floor), (c[0], c[1], c[2] - floor)
-        filament = painted or base
-        if not painted and changes:
+    for p1, p2, p3, paint_used, part_base in found:
+        ta, tb, tc = (p1[0], p1[1], p1[2] - floor), (p2[0], p2[1], p2[2] - floor), (p3[0], p3[1], p3[2] - floor)
+        filament = paint_used or part_base
+        if not paint_used and changes:
             # unpainted surfaces follow the colour changes at heights
-            z = (a[2] + b[2] + c[2]) / 3
+            z = (ta[2] + tb[2] + tc[2]) / 3
             for top, f in changes:
                 if top <= z:
                     filament = f
-        out.append((a, b, c, filament))
+        out.append((ta, tb, tc, filament))
     return out
 
 
@@ -113,7 +113,7 @@ def draw(tris, colours: list, size: int = SIZE) -> bytes | None:
     top = max(vs) + (inner / scale - (max(vs) - min(vs))) / 2
     depth = [math.inf] * (size * size)
     pixels = bytearray(size * size * 4)
-    shades = {}
+    shades: dict = {}
     length = math.sqrt(sum(c * c for c in LIGHT))
     light = tuple(c / length for c in LIGHT)
     for (ua, va, da), (ub, vb, db), (uc, vc, dc), f, a, b, c in flat:

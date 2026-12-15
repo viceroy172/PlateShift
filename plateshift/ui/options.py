@@ -329,7 +329,8 @@ class Options:
         log = self.log.get("1.0", "end")
         # what the report is of: its own "saved" lines in the log don't count
         what_for = (tuple(map(str, files)),
-                    tuple(l for l in log.splitlines() if l.strip() and not l.startswith("Problem report saved:")))
+                    tuple(line for line in log.splitlines()
+                          if line.strip() and not line.startswith("Problem report saved:")))
         made = getattr(self, "last_report", None)
         if made and made[0] == what_for and made[1].exists():
             # nothing new since: one report is enough

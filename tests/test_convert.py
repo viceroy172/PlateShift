@@ -230,7 +230,7 @@ class ConvertTests(unittest.TestCase):
         self.assertEqual([float(z) for z, _ in pauses], [4.0, 8.0])
         self.assertIn("#00AA00", pauses[0][1])
         self.assertNotIn("one filament", " ".join(report.warnings))
-        self.assertTrue(any(l.startswith("Pause at 4 mm: put colour 6") for l in report.swap_lines()))
+        self.assertTrue(any(line.startswith("Pause at 4 mm: put colour 6") for line in report.swap_lines()))
         # without asking, nothing pauses and everything is one filament
         plain = convert(src, self.tmp / "plain.3mf", single, self.lib, plan=plan)
         self.assertEqual(plain.pauses, [])

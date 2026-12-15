@@ -65,7 +65,9 @@ class PngTests(unittest.TestCase):
     def test_fit_crops_to_the_subject_and_centres_it(self):
         w, h, rgba = thumbnails.decode(png(40, 40, square))
         out = thumbnails.fit(w, h, rgba, 30, 20)
-        pixel = lambda x, y: bytes(out[(y * 30 + x) * 4:(y * 30 + x) * 4 + 4])
+
+        def pixel(x, y):
+            return bytes(out[(y * 30 + x) * 4:(y * 30 + x) * 4 + 4])
         self.assertEqual(pixel(15, 10), b"\xff\0\0\xff")   # middle: the square
         self.assertEqual(pixel(0, 10), b"\0\0\0\0")        # wide box: clear at the sides
         self.assertEqual(pixel(15, 0)[3], 0)                # a small margin is kept

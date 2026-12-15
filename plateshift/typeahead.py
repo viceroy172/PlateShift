@@ -42,7 +42,7 @@ def find(values: list[str], typed: str, current: int) -> int | None:
         # the same letter again: cycle on from the current row
         rows = matches(values, typed[0])
         later = [i for i in rows if i > current]
-        return (later or rows or [None])[0]
+        return (later or rows)[0] if (later or rows) else None
     rows = matches(values, typed)
     return rows[0] if rows else None
 

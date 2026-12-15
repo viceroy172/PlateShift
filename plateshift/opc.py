@@ -173,7 +173,7 @@ def read(path: Path) -> dict:
         raise OpcError("dictionary is inconsistent")
     _skip_vendors(r)
 
-    out = {"vendor": vendor, "version": vendor_version}
+    out: dict = {"vendor": vendor, "version": vendor_version}
     for kind in ("process", "filament", "machine"):
         presets = []
         for _ in range(r.u32()):

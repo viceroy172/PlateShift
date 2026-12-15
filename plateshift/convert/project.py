@@ -136,7 +136,7 @@ def _swap_merge(zin: zipfile.ZipFile, settings: dict, filaments: list[SourceFila
                               [f.index for f in used], toolheads, lambda a, b: family[a] == family[b])
     if head is None:
         return None
-    leads = {}
+    leads: dict = {}
     for f in used:
         leads.setdefault(head[f.index], f)
     # unused colours go with the nearest colour, as when merging

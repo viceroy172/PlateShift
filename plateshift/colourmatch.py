@@ -79,7 +79,7 @@ def _sample(w: int, h: int, get, width: int, height: int) -> Picture:
     return Picture(width, height, pixels)
 
 
-def _from_rgba(width: int, rgba: bytes):
+def _from_rgba(width: int, rgba: bytes | bytearray):
     def get(x: int, y: int) -> Pixel:
         i = (y * width + x) * 4
         return None if rgba[i + 3] < 128 else (rgba[i], rgba[i + 1], rgba[i + 2])
@@ -90,11 +90,11 @@ def _from_tk(path: Path, why: Exception):
     """what PlateShift's own PNG reader can't read (GIF, interlaced PNG): Tk reads it"""
     try:
         import tkinter as tk
-        root = tk._default_root   # the window's, when there is one
-        own = root is None
-        if own:
-            root = tk.Tk()
-            root.withdraw()
+        existing = getattr(tk, "_default_root", None)   # the window's, when there is one
+        own = tk.Tk() if existing is None else None
+        root = own or existing
+        if own is not None:
+            own.withdraw()
         try:
             photo = tk.PhotoImage(master=root, file=str(path))
             w, h = photo.width(), photo.height()
@@ -102,8 +102,8 @@ def _from_tk(path: Path, why: Exception):
             rows = [[None if photo.transparency_get(x, y) else tuple(photo.get(x, y)[:3])
                      for x in range(w)] for y in range(h)]
         finally:
-            if own:
-                root.destroy()
+            if own is not None:
+                own.destroy()
     except Exception:  # noqa: BLE001  (no display, or not a picture Tk knows)
         raise ImageError(f"{path.name} isn't a picture PlateShift can read ({why}); "
                          "save it as a PNG") from None
@@ -138,7 +138,8 @@ def match(picture: Picture, db, dither: bool = False, strength: float = 0.8) -> 
     if dither:
         return _dithered(picture, db, strength)
     found: dict[tuple[int, int, int], tuple] = {}
-    recipes, labs = [], []
+    recipes: list = []
+    labs: list = []
     for pixel in picture.pixels:
         if pixel is None:
             recipes.append(None)
@@ -161,10 +162,9 @@ def _dithered(picture: Picture, db, strength: float) -> RecipeMap:
     w, h = picture.width, picture.height
     recipes: list = [None] * (w * h)
     labs: list = [None] * (w * h)
-    here = [(0.0, 0.0, 0.0)] * w
+    here = [[0.0, 0.0, 0.0] for _ in range(w)]
     for y in range(h):
         below = [[0.0, 0.0, 0.0] for _ in range(w)]
-        here = [list(e) for e in here]
         for x in range(w):
             pixel = picture.pixels[y * w + x]
             if pixel is None:

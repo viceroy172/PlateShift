@@ -145,9 +145,10 @@ def downloads_folder() -> Path:
             guid = (ctypes.c_byte * 16).from_buffer_copy(folder_id.bytes_le)
             path = ctypes.c_wchar_p()
             if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) == 0:
-                found = Path(path.value)
+                value = path.value
                 ctypes.windll.ole32.CoTaskMemFree(path)
-                return found
+                if value:
+                    return Path(value)
         except (AttributeError, OSError, ValueError):
             pass
     elif sys.platform != "darwin":

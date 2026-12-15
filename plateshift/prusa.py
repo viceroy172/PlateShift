@@ -199,7 +199,7 @@ def _orca_settings(config: dict[str, str], keys=None) -> dict[str, str]:
     return out
 
 
-def project_settings(config: dict[str, str], towers: list[tuple[str, str]] | None = None) -> dict:
+def project_settings(config: dict[str, str], towers: list[tuple] | None = None) -> dict:
     """a bambu-style project_settings.config made from prusaslicer's"""
     names = split(config.get("filament_settings_id", ""))
     count = max(len(names), len(split(config.get("nozzle_diameter", ""))), 1)
@@ -276,7 +276,7 @@ def _split_mesh(body: bytes, volumes: list[dict]) -> list[bytes]:
             rest = _TRI_VERTS.sub(lambda m: b'v' + m.group(1) + b'="' + str(used[int(m.group(2))]).encode() + b'"',
                                   raw)
             tris.append(b"<triangle" + rest + b"/>")
-        verts = [vertices[i] for i in sorted(used, key=used.get)]
+        verts = [vertices[i] for i in sorted(used, key=used.__getitem__)]
         meshes.append(b"<mesh><vertices>" + b"".join(verts) + b"</vertices><triangles>" + b"".join(tris)
                       + b"</triangles></mesh>")
     return meshes
@@ -349,7 +349,7 @@ def _rebuild_model(model: bytes, objects: dict[str, dict], beds: Beds | None = N
         info = objects.get(oid, {"meta": {}, "volumes": []})
         volumes = info["volumes"]
         meta = info["meta"]
-        lines = [f'<object id="{{id}}">', _metadata("name", meta.get("name", f"Object {oid}"))]
+        lines = ['<object id="{id}">', _metadata("name", meta.get("name", f"Object {oid}"))]
         extruder = meta.get("extruder", "0")
         if len(volumes) <= 1:
             if volumes and volumes[0]["meta"].get("extruder", "0") not in ("", "0") and extruder in ("", "0"):
@@ -391,20 +391,22 @@ def _rebuild_model(model: bytes, objects: dict[str, dict], beds: Beds | None = N
     # the build: items now point at the new ids; each is an instance on the plate made
     # from its prusaslicer bed
     beds = beds or Beds([])
-    placed, seen = [], {}
+    placed: list = []
+    seen: dict[str, int] = {}
     for m in _ITEM.finditer(model):
         attrs = _attrs(m.group(1))
-        old = attrs.get("objectid", "")
-        if old not in new_id:
+        old_id = attrs.get("objectid", "")
+        if old_id not in new_id:
             continue
-        n = seen.get(old, 0)
-        seen[old] = n + 1
-        rest = re.sub(rb'\bobjectid="[^"]*"', b'objectid="%s"' % new_id[old].encode(), m.group(1))
+        n = seen.get(old_id, 0)
+        seen[old_id] = n + 1
+        rest = re.sub(rb'\bobjectid="[^"]*"', b'objectid="%s"' % new_id[old_id].encode(), m.group(1))
         numbers = (attrs.get("transform") or "1 0 0 0 1 0 0 0 1 0 0 0").split()
         bed, shift = beds.of(float(numbers[9]), float(numbers[10])) if len(numbers) == 12 else (0, (0, 0))
-        placed.append((rest, new_id[old], n, bed, shift, numbers))
+        placed.append((rest, new_id[old_id], n, bed, shift, numbers))
     plate_of = {bed: plate for plate, bed in enumerate(sorted({p[3] for p in placed}))}
-    items, instances = [], {plate: [] for plate in plate_of.values()}
+    items: list = []
+    instances: dict[int, list] = {plate: [] for plate in plate_of.values()}
     for rest, oid, n, bed, shift, numbers in placed:
         plate = plate_of[bed]
         if len(plate_of) > 1 and len(numbers) == 12:
@@ -556,7 +558,7 @@ def translate(zin: zipfile.ZipFile, target: Path) -> list[str]:
     towers = _wipe_towers(zin.read(WIPE_TOWER).decode("utf-8", "replace")) if WIPE_TOWER in names else {}
     default = towers.get(0) or (config.get("wipe_tower_x"), config.get("wipe_tower_y"))
     settings = project_settings(config, [towers.get(bed, default) for bed in sorted(plate_of)] or [default])
-    notes = []
+    notes: list[str] = []
     # prusaslicer numbers objects in the order they're listed, orca as the build uses them
     order = object_order(model.decode("utf-8", "replace"))
     listed = [_attrs(m.group(1)).get("id", "") for m in _OBJECT.finditer(original)]

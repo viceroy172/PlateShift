@@ -103,7 +103,8 @@ def load(path: Path) -> ColorDB:
             recipe = tuple(int(c) for c in e["recipe"])
             if len(recipe) != layers or not all(0 <= c < len(channels) for c in recipe):
                 raise ValueError(f"a recipe doesn't fit the palette: {list(recipe)}")
-            entries.append(Entry(tuple(float(v) for v in e["lab"][:3]), recipe[::-1] if flip else recipe))
+            lab = e["lab"]
+            entries.append(Entry((float(lab[0]), float(lab[1]), float(lab[2])), recipe[::-1] if flip else recipe))
         if not channels or not entries:
             raise ValueError("no palette or no entries")
         base = int(raw.get("base_channel_idx", 0))

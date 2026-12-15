@@ -15,7 +15,7 @@ MAX_DEPTH = 64
 
 
 def _bits(code: str) -> list[int]:
-    out = []
+    out: list[int] = []
     for ch in reversed(code):
         v = int(ch, 16)
         out.extend((v >> i) & 1 for i in range(4))

@@ -57,7 +57,7 @@ def _open(source: Path) -> zipfile.ZipFile:
         finally:
             zin.close()
         zin = zipfile.ZipFile(path)
-        zin.plateshift_notes = notes
+        zin.plateshift_notes = notes  # type: ignore[attr-defined]
     return zin
 
 
