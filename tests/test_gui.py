@@ -2058,6 +2058,19 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(k["target"].key, FOUR.key)
         self.assertTrue(k["as_made"])                       # its own layer heights, not your print profile
 
+    def test_colour_print_window_fits_the_screen(self):
+        # the preview boxes are sized in pixels, not in characters of text
+        app = self.app
+        for picture in (None, self.picture()):
+            app.colour_print(picture)
+            win = app.colour_print_window
+            win.update_idletasks()
+            if picture is not None:
+                self.wait(lambda: app.cprint["preview"] is not None)
+                win.update_idletasks()
+            self.assertLess(win.winfo_reqwidth(), app.px(1100))
+            self.assertLess(win.winfo_reqheight(), app.px(760))
+
     def test_colour_print_follows_what_is_loaded(self):
         self.calibration_setup()                            # the printer reports white, red, yellow, blue
         app = self.app

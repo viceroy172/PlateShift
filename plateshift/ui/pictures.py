@@ -100,8 +100,10 @@ class Pictures:
         for column, title in enumerate(("Picture", "How it should print")):
             ttk.Label(boxes, text=title, font=ui_font(10, "bold")).grid(row=0, column=column, sticky="w",
                                                                         padx=(0 if column == 0 else self.px(12), 0))
-            view = tk.Label(boxes, bg="#eeeeee", width=self.px(PREVIEW), height=self.px(PREVIEW),
-                            relief="solid", borderwidth=1)
+            # an empty picture to begin with: a label's size counts characters until it shows one
+            blank = tk.PhotoImage(width=self.px(PREVIEW), height=self.px(PREVIEW))
+            p.setdefault("blanks", []).append(blank)
+            view = tk.Label(boxes, bg="#eeeeee", image=blank, relief="solid", borderwidth=1)
             view.grid(row=1, column=column, padx=(0 if column == 0 else self.px(12), 0), pady=(4, 0))
             views.append(view)
         ttk.Label(right, foreground=MUTED, wraplength=self.px(2 * PREVIEW + 12), justify="left",
@@ -258,7 +260,7 @@ class Pictures:
             zoom = max(1, self.px(PREVIEW) // max(w, h))
             if zoom > 1:
                 image = image.zoom(zoom)
-            view.configure(image=image, width=0, height=0)
+            view.configure(image=image)
             return image
 
         def make():
