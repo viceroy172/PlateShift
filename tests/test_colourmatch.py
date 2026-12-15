@@ -77,6 +77,16 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(pic.pixels[0], (255, 0, 0))
         self.assertEqual(pic.pixels[3], (0, 0, 255))
 
+    def test_a_jpeg_photo_is_read_too(self):
+        # photos come as JPEGs, progressive ones from phones included
+        from plateshift import jpeg
+        data = Path(__file__).resolve().parent / "data" / "jpeg"
+        for name in ("photo_baseline.jpg", "photo_progressive.jpg"):
+            want = jpeg.decode_fast((data / name).read_bytes(), 1)
+            picture = colourmatch.load(data / name)
+            self.assertEqual((picture.width, picture.height), (45, 29))
+            self.assertEqual(picture.pixels[10 * 45 + 7], tuple(want[2][(10 * 45 + 7) * 3:(10 * 45 + 7) * 3 + 3]))
+
     def test_not_a_picture(self):
         bad = self.tmp / "bad.png"
         bad.write_bytes(b"nothing")

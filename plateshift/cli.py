@@ -113,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     col = sub.add_parser("colourprint", help="turn a picture into a flat colour print made of thin layers "
                                              "of 4 filaments (CMYW or RYBW)")
-    col.add_argument("image", type=Path, help="the picture: a PNG (see-through parts are left out) or GIF")
+    col.add_argument("image", type=Path, help="the picture: a PNG (see-through parts are left out), GIF or JPEG")
     col.add_argument("--db", default="cmyw", metavar="cmyw|rybw|FILE.json",
                      help="the 4 filaments: cmyw (cyan, magenta, yellow, white), rybw (red, yellow, blue, "
                           "white) or a ChromaPrint3D colour database of your own (default: cmyw)")

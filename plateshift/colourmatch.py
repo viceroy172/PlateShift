@@ -42,7 +42,7 @@ class RecipeMap:
 # --- reading pictures ---------------------------------------------------------
 
 def load(path: Path, width: int | None = None, height: int | None = None) -> Picture:
-    """a PNG or GIF; shrunk (or grown) to width x height pixels when given, nearest pixel.
+    """a PNG, GIF or JPEG; shrunk (or grown) to width x height pixels when given, nearest pixel.
     pixels less than half opaque are holes"""
     w, h, get = _reader(path)
     if width is not None and height is None:
@@ -63,6 +63,13 @@ def _reader(path: Path):
         data = path.read_bytes()
     except OSError as exc:
         raise ImageError(f"Can't read {path.name}: {exc.strerror or exc}") from None
+    if data[:2] == b"\xff\xd8":       # a JPEG: a photo
+        from . import jpeg
+        try:
+            w, h, rgb = jpeg.decode_fast(data, 1)
+        except Exception as exc:  # noqa: BLE001
+            raise ImageError(f"{path.name} isn't a photo PlateShift can read ({exc}); save it as a PNG") from None
+        return w, h, lambda x, y: tuple(rgb[(y * w + x) * 3:(y * w + x) * 3 + 3])
     try:
         w, h, rgba = thumbnails.decode(data)
         return w, h, _from_rgba(w, rgba)
