@@ -256,6 +256,10 @@ class App(Colours, Options, Printer):
         self.status.pack(side="left", fill="x", expand=True, padx=10)
         self.show = ttk.Button(status, text="Show in folder", command=self.show_in_folder)
         self.open_button = ttk.Button(status, text="Open", command=self.open_last)
+        # while files convert: stop after the step in hand
+        self.stop_button = tk.Button(status, text="Stop", command=self.stop_run, fg=FAIL_COLOUR, bg="#fdfdfd",
+                                     activeforeground=FAIL_COLOUR, disabledforeground="#888888", relief="solid",
+                                     borderwidth=1, cursor="hand2", font=ui_font(9), padx=self.px(14))
 
         self.log_frame = ttk.Frame(self.log_page, padding=(12, 12, 12, 4))
         self.log_frame.pack(fill="both", expand=True)
@@ -691,8 +695,10 @@ class App(Colours, Options, Printer):
         count = len(plates) if split and plates else len(files)
         self.progress.configure(maximum=count * (2 if testing else 1), value=0)
         self.set_status(f"Converting {len(files)} file(s)…")
-        stop = self.stop = threading.Event()   # set when plateshift closes part way
+        stop = self.stop = threading.Event()   # set by Stop, or when plateshift closes part way
         told = _Told(self)
+        self.stop_button.configure(text="Stop", state="normal")
+        self.stop_button.pack(side="right")
 
         def work():
             results: list[pipeline.FileResult] = []
@@ -712,7 +718,19 @@ class App(Colours, Options, Printer):
 
         self.run_thread = self.background(work)
 
+    def stop_run(self):
+        """the file in hand is finished or dropped (a test slice is ended); the rest are left"""
+        stop = getattr(self, "stop", None)
+        if stop is None or stop.is_set():
+            return
+        stop.set()
+        self.stop_button.configure(text="Stopping…", state="disabled")
+        # here and now: a queued one could land after the run has finished
+        self.status.configure(text="Stopping after the step in hand…", fg=MUTED, font=ui_font(9))
+        self.write("Stopping: the file in hand is finished or dropped, the rest are left.")
+
     def finish(self, results: list):
+        self.stop_button.pack_forget()
         self.set_busy(False)
         self.results = results   # one per copy made, or file that wasn't: for the results window
         converted = [r.output for r in results if r.converted]
@@ -723,7 +741,9 @@ class App(Colours, Options, Printer):
         self.progress.configure(value=self.progress["maximum"])
         ok = bool(converted) and not failed and not slice_failed
         if any(r.stopped for r in results):
-            text = f"Stopped: {len(converted)} converted" if converted else "Stopped: nothing was converted"
+            left = sum(r.stopped for r in results)
+            text = (f"Stopped: {len(converted)} converted, {left} not started" if converted
+                    else f"Stopped: nothing was converted, {left} not started")
             ok = False
         elif ok:
             text = (f"✓ Done: {converted[0].name} is ready" if len(converted) == 1

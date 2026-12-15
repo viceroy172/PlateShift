@@ -913,6 +913,44 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(app.actions.winfo_ismapped())
         self.assertIsNone(app.plan)
 
+    def test_a_run_can_be_stopped(self):
+        import threading
+
+        from plateshift.pipeline import FileResult
+        app = self.app
+        app.printer.set(FOUR.label)
+        started = threading.Event()
+
+        def slow_run(files, job, events=None, stop=None):
+            started.set()
+            stop.wait(10)
+            return [FileResult(Path(f), job.target, stopped=True) for f in files]
+        saved = self.gui.pipeline.run
+        self.gui.pipeline.run = slow_run
+        self.addCleanup(setattr, self.gui.pipeline, "run", saved)
+        files = [write_project(self.tmp / f"{n}.3mf", bambu_settings(), [[(128, 128)]]) for n in "ab"]
+        self.root.update()
+        self.assertFalse(app.stop_button.winfo_ismapped())
+        app.run(files)
+        self.wait(started.is_set)
+        self.root.update()
+        self.assertTrue(app.stop_button.winfo_ismapped())
+        self.assertEqual(str(app.stop_button.cget("text")), "Stop")
+        app.stop_button.invoke()
+        self.assertTrue(app.stop.is_set())
+        self.assertEqual(str(app.stop_button.cget("state")), "disabled")
+        self.assertEqual(str(app.stop_button.cget("text")), "Stopping…")
+        self.wait(lambda: not app.busy)
+        self.root.update()
+        self.assertFalse(app.stop_button.winfo_ismapped())
+        self.assertIn("Stopped", str(app.status.cget("text")))
+        self.assertIn("2 not started", str(app.status.cget("text")))
+        # a file's own colours are read with no Stop: that takes a moment, not a batch
+        app.handle_files([self.six_colours()])
+        self.root.update()
+        self.assertFalse(app.stop_button.winfo_ismapped())
+        self.wait(self.panel_ready)
+
     def test_popups_open_on_the_windows_own_screen(self):
         # a second screen to the left has negative x: a popup must stay on it, not jump
         # to the main screen's left edge
