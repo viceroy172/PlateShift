@@ -10,6 +10,7 @@ Both follow what OrcaSlicer does (src/slic3r/Utils/Flashforge.cpp, CrealityPrint
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import re
@@ -55,54 +56,63 @@ def _host(host: str) -> str:
 
 # --- plain http, without extra libraries ------------------------------------
 
-def _request(host: str, port: int, method: str, path: str, headers: dict[str, str], body: bytes,
+CHUNK = 65536   # a file goes to the printer this much at a time
+
+
+@dataclass
+class _Upload:
+    """a multipart body: its opening, the file (read a piece at a time) and its close"""
+    head: bytes
+    path: Path
+    tail: bytes
+
+    def __len__(self) -> int:
+        return len(self.head) + self.path.stat().st_size + len(self.tail)
+
+    def __iter__(self):
+        yield self.head
+        with open(self.path, "rb") as f:
+            while piece := f.read(CHUNK):
+                yield piece
+        yield self.tail
+
+
+def _request(host: str, port: int, method: str, path: str, headers: dict[str, str], body: bytes | _Upload,
              timeout: float) -> tuple[int, bytes]:
+    """send one request; (status, reply). an _Upload body goes out a piece at a time"""
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
-        with socket.create_connection((host, port), timeout=timeout) as sock:
-            sock.settimeout(timeout)
-            lines = [f"{method} {path} HTTP/1.1", f"Host: {host}:{port}", "Connection: close",
-                     f"Content-Length: {len(body)}", *(f"{k}: {v}" for k, v in headers.items()), "", ""]
-            sock.sendall("\r\n".join(lines).encode("utf-8") + body)
-            reply = b""
-            while chunk := sock.recv(65536):
-                reply += chunk
-    except socket.timeout:
+        conn.putrequest(method, path, skip_accept_encoding=True)
+        for key, value in {"Connection": "close", "Content-Length": str(len(body)), **headers}.items():
+            conn.putheader(key, value)
+        conn.endheaders()
+        for piece in (body if isinstance(body, _Upload) else [body]):
+            if piece:
+                conn.send(piece)
+        reply = conn.getresponse()
+        return reply.status, reply.read()
+    except TimeoutError:
         raise SendError(f"The printer at {host} didn't answer in time. Is it switched on?") from None
+    except http.client.HTTPException as exc:
+        raise SendError(f"The printer at {host} gave an answer PlateShift couldn't read "
+                        f"({type(exc).__name__}). Is that the printer's address?") from None
     except OSError as exc:
         raise SendError(f"Couldn't reach the printer at {host} ({exc.strerror or exc}). "
                         "Check its address and that it's on the same network.") from None
-    head, _, data = reply.partition(b"\r\n\r\n")
-    status = head.split(b"\r\n", 1)[0].split()
-    code = int(status[1]) if len(status) > 1 and status[1].isdigit() else 0
-    if b"transfer-encoding: chunked" in head.lower():
-        data = _unchunk(data)
-    return code, data
+    finally:
+        conn.close()
 
 
-def _unchunk(data: bytes) -> bytes:
-    out = b""
-    while data:
-        size_line, _, rest = data.partition(b"\r\n")
-        try:
-            size = int(size_line.split(b";")[0], 16)
-        except ValueError:
-            break
-        if size == 0:
-            break
-        out += rest[:size]
-        data = rest[size + 2:]
-    return out
-
-
-def _multipart(field_name: str, filename: str, content: bytes, fields: dict[str, str] | None = None):
+def _multipart(field_name: str, filename: str, gcode: Path, fields: dict[str, str] | None = None):
+    """(body, content type) with the file streamed from disk"""
     boundary = f"----PlateShift{uuid.uuid4().hex}"
     parts = []
     for name, value in (fields or {}).items():
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
-                 "Content-Type: application/octet-stream\r\n\r\n".encode("utf-8") + content + b"\r\n")
-    parts.append(f"--{boundary}--\r\n".encode())
-    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+                 "Content-Type: application/octet-stream\r\n\r\n".encode("utf-8"))
+    return (_Upload(b"".join(parts), Path(gcode), f"\r\n--{boundary}--\r\n".encode()),
+            f"multipart/form-data; boundary={boundary}")
 
 
 # --- flashforge --------------------------------------------------------------
@@ -224,13 +234,12 @@ class Mapping:
 def flashforge_upload(conn: Connection, gcode: Path, start: bool, mappings: list[Mapping] = (),
                       leveling: bool = False, progress=None) -> None:
     gcode = Path(gcode)
-    content = gcode.read_bytes()
     listed = [{"toolId": m.tool, "slotId": m.slot, "materialName": m.material,
                "toolMaterialColor": m.tool_colour, "slotMaterialColor": m.slot_colour} for m in mappings]
-    body, content_type = _multipart("gcodeFile", safe_name(gcode.name), content)
+    body, content_type = _multipart("gcodeFile", safe_name(gcode.name), gcode)
     headers = {
         "Content-Type": content_type,
-        "serialNumber": conn.serial, "checkCode": conn.check_code, "fileSize": str(len(content)),
+        "serialNumber": conn.serial, "checkCode": conn.check_code, "fileSize": str(gcode.stat().st_size),
         "printNow": "true" if start else "false", "levelingBeforePrint": "true" if leveling else "false",
         "flowCalibration": "false", "firstLayerInspection": "false", "timeLapseVideo": "false",
         "useMatlStation": "true" if listed else "false", "gcodeToolCnt": str(len(listed)),
@@ -260,7 +269,7 @@ def creality_upload(conn: Connection, gcode: Path) -> str:
     """upload, and return the name the printer stores it under"""
     gcode = Path(gcode)
     name = safe_name(gcode.name, local_api=False)
-    body, content_type = _multipart("file", name, gcode.read_bytes())
+    body, content_type = _multipart("file", name, gcode)
     code, data = _request(_host(conn.host), 80, "POST", f"/upload/{_url_quote(name)}",
                           {"Content-Type": content_type}, body, UPLOAD_TIMEOUT)
     if code >= 300 or code == 0:

@@ -18,8 +18,9 @@ from plateshift import sendprint  # noqa: E402
 class FakePrinter:
     """answers http requests (and a websocket) on a local port, recording them"""
 
-    def __init__(self, reply_for):
+    def __init__(self, reply_for, chunked: bool = False):
         self.reply_for = reply_for
+        self.chunked = chunked     # answer in pieces, as some printer firmware does
         self.requests: list[tuple[str, dict, bytes]] = []
         self.ws_messages: list[str] = []
         self.server = socket.socket()
@@ -61,6 +62,12 @@ class FakePrinter:
             method, path, _ = lines[0].split(" ", 2)
             self.requests.append((f"{method} {path}", headers, body))
             reply = json.dumps(self.reply_for(method, path, headers)).encode()
+            if self.chunked:
+                pieces = b"".join(f"{len(reply[i:i + 7]):x}\r\n".encode() + reply[i:i + 7] + b"\r\n"
+                                  for i in range(0, len(reply), 7))
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             b"Transfer-Encoding: chunked\r\n\r\n" + pieces + b"0\r\n\r\n")
+                return
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
                          + str(len(reply)).encode() + b"\r\n\r\n" + reply)
 
@@ -105,6 +112,36 @@ class SendTests(unittest.TestCase):
                                        "toolMaterialColor": "#FF0000", "slotMaterialColor": "#FF0000"})
         self.assertIn(b'filename="Robot - C5P.gcode"', upload[2])
         self.assertIn(b"G28", upload[2])
+
+    def test_uploads_stream_the_file(self):
+        # a big file goes out in pieces, never read into memory whole
+        from unittest import mock
+        big = self.tmp / "Big - C5P.gcode"
+        content = b"".join(f"G1 X{i % 200} Y{i % 150} E0.05 ; line {i}\n".encode() for i in range(120_000))
+        big.write_bytes(content)
+        printer = FakePrinter(lambda m, p, h: {"code": 0, "message": "Success"})
+        self.addCleanup(printer.close)
+        sendprint.FLASHFORGE_PORT, saved = printer.port, sendprint.FLASHFORGE_PORT
+        self.addCleanup(setattr, sendprint, "FLASHFORGE_PORT", saved)
+        conn = sendprint.Connection("flashforge", "127.0.0.1", "SN", "code")
+        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read whole")):
+            sendprint.flashforge_upload(conn, big, start=False)
+        (_, headers, body), = printer.requests
+        self.assertEqual(int(headers["content-length"]), len(body))
+        self.assertEqual(headers["filesize"], str(len(content)))
+        self.assertIn(b"\r\n\r\n" + content + b"\r\n--", body)
+        boundary = headers["content-type"].split("boundary=")[1].encode()
+        self.assertTrue(body.endswith(b"--" + boundary + b"--\r\n"))
+
+    def test_a_reply_in_pieces_is_read(self):
+        printer = FakePrinter(lambda m, p, h: {"code": 0, "detail": {"status": "ready", "name": "x" * 40}},
+                              chunked=True)
+        self.addCleanup(printer.close)
+        sendprint.FLASHFORGE_PORT, saved = printer.port, sendprint.FLASHFORGE_PORT
+        self.addCleanup(setattr, sendprint, "FLASHFORGE_PORT", saved)
+        detail = sendprint.flashforge_detail(sendprint.Connection("flashforge", "127.0.0.1", "SN", "code"))
+        self.assertEqual(detail["status"], "ready")
+        self.assertEqual(detail["name"], "x" * 40)
 
     def test_flashforge_refusal_is_explained(self):
         printer = FakePrinter(lambda m, p, h: {"code": 1, "message": "Parameters is error"})
