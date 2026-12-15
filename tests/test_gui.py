@@ -2086,6 +2086,29 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: "isn't loaded" in p["note"].cget("text"))   # cyan and magenta aren't
         self.assertEqual(str(p["make"].cget("state")), "normal")      # still made: load them, then print
 
+    def test_colour_print_shows_it_is_working(self):
+        # matching and building take a few seconds: the window says so at once, not a dialog
+        # sitting there with its button greyed out
+        import threading
+        app = self.app
+        app.printer.set(FOUR.label)
+        app.colour_print(self.picture())
+        p = app.cprint
+        self.wait(lambda: p["preview"] is not None)
+        hold = threading.Event()
+        real = self.gui.colourprint.build
+        self.gui.colourprint.build = lambda *a, **k: hold.wait(10) and real(*a, **k)
+        self.addCleanup(setattr, self.gui.colourprint, "build", real)
+        ran = []
+        app.run = lambda files, **k: ran.append(files)
+        p["make"].invoke()
+        self.root.update()
+        self.assertFalse(app.colour_print_window.winfo_exists())      # out of the way
+        self.assertTrue(app.busy)
+        self.wait(lambda: "model" in str(app.status.cget("text")).lower())
+        hold.set()
+        self.wait(lambda: ran)
+
     def test_colour_print_needs_the_toolheads(self):
         app = self.app
         app.printer.set(ONE.label)

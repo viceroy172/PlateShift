@@ -267,31 +267,48 @@ class Pictures:
             db, sized, path = p["db"], numbers(), p["picture"]
             if db is None or sized is None or path is None:
                 return
+            if self.busy:
+                p["note"].configure(text="PlateShift is converting something else: make this once it's done.",
+                                    fg=WARN_COLOUR)
+                return
             width, pixel = sized
             heads, dither = p["heads"], p["dither"].get()
             self.settings["colour_print_width"] = width
             self.settings["colour_print_dither"] = dither
             named = path.with_name(f"{path.stem} - colour print.3mf")
             output = unique_output(default_output(named, target))
-            p["make"].configure(state="disabled")
-            p["note"].configure(text="Matching the picture…", fg=MUTED)
+            win.destroy()          # out of the way: the main window shows how it's going
+            self.set_busy(True)
+            self.show_tab("log")
+            self.write(f"{path.name}: a colour print in {db.name}, {width:g} mm wide")
+            self.progress.configure(mode="indeterminate")
+            self.progress.start(15)
+
+            def step(text: str):
+                self.later(lambda: self.set_status(text))
+            step("Making the colour print: matching the picture's colours…")
 
             def work():
                 picture = colourmatch.load_for_print(path, width, pixel)
                 recipes = colourmatch.match(picture, db, dither=dither)
+                step(f"Making the colour print: building the model, {picture.width} × {picture.height} "
+                     "pixels…")
                 return colourprint.build(recipes, db, self.scratch("colour") / named.name, pixel,
                                          name=path.stem, heads=heads)
 
+            def settle():
+                self.progress.stop()
+                self.progress.configure(mode="determinate", value=0)
+                self.set_busy(False)
+
             def done(source):
-                if win.winfo_exists():
-                    win.destroy()
-                self.write(f"{path.name}: a colour print in {db.name}, {width:g} mm wide\n")
+                settle()
                 self.run([source], outputs={source: output}, target=target, as_made=True)
 
             def failed(exc):
-                if win.winfo_exists():
-                    p["note"].configure(text=f"✗ {exc}", fg=FAIL_COLOUR)
-                    p["make"].configure(state="normal")
+                settle()
+                self.write(f"✗ The colour print couldn't be made: {exc}\n", "fail")
+                self.set_status(f"✗ The colour print couldn't be made: {exc}", FAIL_COLOUR)
             self.background(work, done=done, failed=failed)
 
         def read_loaded():
