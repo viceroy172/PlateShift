@@ -131,6 +131,35 @@ def screen_scale(root) -> float:
         return 1.0
 
 
+def monitor_box(root) -> tuple[int, int, int, int]:
+    """(left, top, right, bottom) of the screen the window is on, less the taskbar.
+    a screen to the left of the main one has negative x. elsewhere than windows, the
+    main screen as tk knows it"""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class MonitorInfo(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                            ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+            user32 = ctypes.windll.user32
+            user32.GetParent.restype = wintypes.HWND
+            user32.MonitorFromWindow.restype = wintypes.HMONITOR
+            user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+            hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()   # tk's frame, not its inside
+            monitor = user32.MonitorFromWindow(hwnd, 2)   # MONITOR_DEFAULTTONEAREST
+            info = MonitorInfo()
+            info.cbSize = ctypes.sizeof(MonitorInfo)
+            if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+                work = info.rcWork
+                return work.left, work.top, work.right, work.bottom
+        except (AttributeError, OSError, ValueError):
+            pass
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+
 def camera_zoom(scale: float) -> int:
     """a camera frame is shown pixel for pixel, sharp, and doubled from 200% up"""
     return max(1, int(scale))

@@ -828,6 +828,55 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: failed)
         self.assertIsInstance(failed[0], ZeroDivisionError)
 
+    def test_popups_open_on_the_windows_own_screen(self):
+        # a second screen to the left has negative x: a popup must stay on it, not jump
+        # to the main screen's left edge
+        left = (-2560, 0, 0, 1440)
+        self.addCleanup(swap_gui("monitor_box", lambda root: left))
+        self.root.geometry("800x600+-1800+200")
+        self.root.update()
+        win = tk.Toplevel(self.root)
+        self.app.centre(win, (400, 300))
+        win.update()
+        x, y = win.winfo_x(), win.winfo_y()
+        self.assertLess(x, 0)
+        self.assertGreaterEqual(x, left[0])
+        self.assertAlmostEqual(x, self.root.winfo_x() + (self.root.winfo_width() - 400) // 2, delta=2)
+        # and one that would hang off that screen's edge is pulled back onto it
+        self.root.geometry("800x600+-500+200")
+        self.root.update()
+        self.app.centre(win, (900, 300))
+        win.update()
+        self.assertLessEqual(win.winfo_x() + 900, left[2])
+        win.destroy()
+
+    def test_the_window_stays_within_its_own_screen(self):
+        # on a screen shorter than the main one, growing for tall contents stops at its edge
+        box = (-2560, 0, 0, 1000)
+        self.addCleanup(swap_gui("monitor_box", lambda root: box))
+        self.root.geometry("900x700+-1800+200")
+        self.root.update_idletasks()
+        tall = tk.Frame(self.root, height=1500, width=10)
+        tall.pack()
+        self.app.fit_window()
+        self.assertLessEqual(self.root.minsize()[1], max(box[3] - 80, self.app.min_floor[1]))
+        self.root.update_idletasks()
+        top = self.root.winfo_y()
+        self.assertLessEqual(top + self.root.winfo_height(), box[3])
+        tall.destroy()
+
+    def test_the_screen_a_window_is_on(self):
+        from plateshift.ui import common
+        box = common.monitor_box(self.root)
+        self.assertEqual(len(box), 4)
+        left, top, right, bottom = box
+        self.assertLess(left, right)
+        self.assertLess(top, bottom)
+        # the window's middle is on it
+        self.root.update()
+        mid_x = self.root.winfo_x() + self.root.winfo_width() // 2
+        self.assertTrue(left <= mid_x <= right, (box, mid_x))
+
     def test_threads_start_only_in_background(self):
         # one way to work off the window's thread, so every answer comes back the same way
         import ast

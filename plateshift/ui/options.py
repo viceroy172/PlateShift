@@ -40,6 +40,7 @@ from .common import (
     _display,
     _ignore,
     _model_name,
+    monitor_box,
     mono_font,
     save_settings,
     ui_font,
@@ -308,9 +309,10 @@ class Options:
         # winfo_x is the outside of the frame, which is what geometry places
         x = root.winfo_x() + (root.winfo_width() - w) // 2
         y = root.winfo_y() + (root.winfo_height() - h) // 2
-        # keep it on the screen, title bar and all
-        x = max(0, min(x, root.winfo_screenwidth() - w - 16))
-        y = max(0, min(y, root.winfo_screenheight() - h - 80))
+        # keep it on the screen the window is on, title bar and all
+        left, top, right, bottom = monitor_box(root)
+        x = max(left, min(x, right - w - 16))
+        y = max(top, min(y, bottom - h - 80))
         win.geometry(f"+{x}+{y}")
         win.deiconify()
 

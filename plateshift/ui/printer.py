@@ -26,6 +26,7 @@ from .common import (
     OK_COLOUR,
     WARN_COLOUR,
     _ignore,
+    monitor_box,
     save_settings,
     ui_font,
 )
@@ -500,8 +501,10 @@ class Printer:
         more (the printer tab, the colour panel, a print's progress), staying on the screen"""
         root = self.root
         root.update_idletasks()
+        # the screen it's on, which may be smaller than the main one
+        left, top_edge, right, bottom = monitor_box(root)
         min_width, min_height = self.min_size(root.winfo_reqwidth(), root.winfo_reqheight(),
-                                              root.winfo_screenwidth(), root.winfo_screenheight(), self.min_floor)
+                                              right - left, bottom - top_edge, self.min_floor)
         root.minsize(min_width, min_height)
         if root.state() != "normal":
             return   # maximised or full screen: the user's choice
@@ -511,7 +514,8 @@ class Printer:
         if not match:
             return
         width, height, x, top = (int(match.group(i)) for i in range(1, 5))
-        new_height, new_top = self.grown(height, top, height, min_height, root.winfo_screenheight())
+        new_height, new_top = self.grown(height, top - top_edge, height, min_height, bottom - top_edge)
+        new_top += top_edge
         new_width = max(width, min_width)
         if (new_width, new_height, new_top) != (width, height, top):
             root.geometry(f"{new_width}x{new_height}+{x}+{new_top}")
