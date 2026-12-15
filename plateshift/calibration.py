@@ -181,6 +181,24 @@ def build_card(card: Card, path: Path) -> Path:
     return path
 
 
+def make_card_file(card: Card, target, lib, output: Path, tester=None, events=None, keep=None) -> list:
+    """the card converted for the printer at `output`, its description beside it; the pipeline's
+    results (test sliced when a tester is given)"""
+    import tempfile
+
+    from . import pipeline
+    from .convert import ConvertOptions
+    output = Path(output)
+    with tempfile.TemporaryDirectory(prefix="plateshift-card-") as tmp:
+        source = build_card(card, Path(tmp) / output.name)
+        job = pipeline.Job(target, lib, ConvertOptions(), outputs={source: output}, overwrite=True, tester=tester,
+                           keep=keep)
+        results = pipeline.run_file(source, job, events)
+    if all(r.converted for r in results):
+        Path(str(output) + ".card.json").write_text(json.dumps(card.to_json(), indent=1), encoding="utf-8")
+    return results
+
+
 # --- straightening the photo ----------------------------------------------------
 
 def _solve(matrix: list[list[float]], values: list[float]) -> list[float]:
@@ -291,9 +309,39 @@ def _fit_plane(points: list[tuple[float, float, float]]) -> list[float]:
     return _solve(m, rhs)
 
 
+@dataclass
+class Reading:
+    """what a photo of the card gave: each swatch's colour, and what was put right on the way"""
+    labs: list
+    glare: list[int]          # swatches with a reflection on them
+    brighter: str             # the side the light was brighter on: "left", "right", "top", "bottom" or ""
+    brighter_by: float        # how much brighter, 0.3 = 30%
+    cast: str                 # "warm", "cool" or "" (neutral)
+
+    def summary(self) -> str:
+        parts = []
+        if self.brighter:
+            parts.append(f"The light was {round(self.brighter_by * 100)}% brighter on the {self.brighter}")
+        if self.cast:
+            parts.append(("and" if parts else "The light was") + f" a little {self.cast}")
+        text = (" ".join(parts) + "; that's taken out using the white border.") if parts else \
+            "The light was even and neutral."
+        if self.glare:
+            n = len(self.glare)
+            text += (f" {n} swatch{'es' if n > 1 else ''} had a reflection on {'them' if n > 1 else 'it'}: "
+                     "take another photo with the light from the side, or keep these.")
+        return text
+
+
 def read_photo(path: Path, corners, card: Card) -> list[tuple[float, float, float]]:
     """each swatch's colour (Lab), in the card's order. corners: where the four corner marks
     are in the photo, clicked round the card in either direction from any of them"""
+    return measure(path, corners, card).labs
+
+
+def measure(path: Path, corners, card: Card) -> Reading:
+    """read_photo, and what was found on the way: the light's unevenness and colour, and
+    swatches with a reflection on them"""
     if len(corners) != 4:
         raise CalibrationError("Click the four corner marks.")
     shot = _Photo(path)
@@ -321,31 +369,51 @@ def read_photo(path: Path, corners, card: Card) -> list[tuple[float, float, floa
         raise CalibrationError("Too little of the card's white border is in the photo: take it with all of the "
                                "card in view.")
     planes = [_fit_plane([(u, v, c[k]) for u, v, c in samples]) for k in range(3)]
+
+    def lit(k: int, u: float, v: float) -> float:
+        p0, pu, pv, puv = planes[k]
+        return max(1e-6, p0 + pu * u + pv * v + puv * u * v)
+
     white = [_linear(c) for c in lab_to_srgb(WHITE_LAB)]
-    labs = []
+    plain = tuple([card.base_channel] * card.layers)
+    labs, glare = [], []
     for i in range(len(card.recipes)):
         x0, y0, x1, y1 = card.tile_box(i)
-        values: list[list[float]] = [[], [], []]
+        corrected: list[list[float]] = []
         for a in range(5):
             for b in range(5):
                 u = x0 + (x1 - x0) * (0.25 + 0.5 * a / 4)
                 v = y0 + (y1 - y0) * (0.25 + 0.5 * b / 4)
                 colour = shot.linear(*apply(to_photo, u, v))
                 if colour is not None:
-                    for k in range(3):
-                        values[k].append(colour[k])
-        if not values[0]:
+                    corrected.append([colour[k] / lit(k, u / width, v / height) * white[k] for k in range(3)])
+        if not corrected:
             raise CalibrationError("Part of the card is outside the photo: take it with all of the card in view.")
-        cu, cv = (x0 + x1) / 2 / width, (y0 + y1) / 2 / height
-        rgb = []
-        for k in range(3):
-            measured = sorted(values[k])[len(values[k]) // 2]
-            p0, pu, pv, puv = planes[k]
-            lit = max(1e-6, p0 + pu * cu + pv * cv + puv * cu * cv)
-            level = max(0.0, min(1.0, measured / lit * white[k]))
-            rgb.append(round(255 * (12.92 * level if level <= 0.0031308 else 1.055 * level ** (1 / 2.4) - 0.055)))
-        labs.append(srgb_to_lab(tuple(rgb)))   # type: ignore[arg-type]
-    return labs
+        level = [sorted(c[k] for c in corrected)[len(corrected) // 2] for k in range(3)]
+        rgb = tuple(round(255 * (12.92 * x if x <= 0.0031308 else 1.055 * x ** (1 / 2.4) - 0.055))
+                    for x in (max(0.0, min(1.0, x)) for x in level))
+        lab = srgb_to_lab(rgb)   # type: ignore[arg-type]
+        labs.append(lab)
+        # a reflection: part of the swatch far brighter than the rest of it, or a coloured swatch
+        # brighter than the white
+        lum = sorted(_brightness(c) for c in corrected)
+        middle = lum[len(lum) // 2]
+        if lum[-1] > middle * 1.25 + 0.03 or (card.recipes[i] != plain and lab[0] > WHITE_LAB[0] + 2):
+            glare.append(i)
+    # what the light was like: from the white border's fit
+    sides = {"left": sum(lit(k, 0.0, 0.5) for k in range(3)), "right": sum(lit(k, 1.0, 0.5) for k in range(3)),
+             "top": sum(lit(k, 0.5, 0.0) for k in range(3)), "bottom": sum(lit(k, 0.5, 1.0) for k in range(3))}
+    across = max(sides["left"], sides["right"]) / min(sides["left"], sides["right"]) - 1
+    down = max(sides["top"], sides["bottom"]) / min(sides["top"], sides["bottom"]) - 1
+    if max(across, down) < 0.1:
+        brighter, by = "", 0.0
+    elif across >= down:
+        brighter, by = ("right" if sides["right"] > sides["left"] else "left"), across
+    else:
+        brighter, by = ("bottom" if sides["bottom"] > sides["top"] else "top"), down
+    red_blue = lit(0, 0.5, 0.5) / lit(2, 0.5, 0.5)
+    cast = "warm" if red_blue > 1.06 else "cool" if red_blue < 0.94 else ""
+    return Reading(labs, glare, brighter, by, cast)
 
 
 def save_colordb(card: Card, labs, path: Path, name: str = "") -> Path:

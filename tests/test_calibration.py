@@ -33,9 +33,11 @@ def to_byte(c: float) -> int:
     return round(c * 255)
 
 
-def photo(card: calibration.Card, truth: list, corners, size=(640, 520), cast=(0.92, 1.0, 1.12)) -> bytes:
+def photo(card: calibration.Card, truth: list, corners, size=(640, 520), cast=(0.92, 1.0, 1.12),
+          glare: int | None = None) -> bytes:
     """a made-up phone photo of the card: seen at an angle (corners: where its marks are in the
-    picture), lit more from the right, with a colour cast. truth: each stack's real Lab colour"""
+    picture), lit more from the right, with a colour cast. truth: each stack's real Lab colour.
+    glare: a swatch with a reflection across part of it"""
     w, h = size
     to_card = calibration.homography(corners, card.marker_centres())
     width, height = card.size_px
@@ -51,14 +53,20 @@ def photo(card: calibration.Card, truth: list, corners, size=(640, 520), cast=(0
                 rgba += bytes((90, 90, 90, 255))
                 continue
             base = white
+            shine = 0.0
             if card.in_marker(u, v):
                 base = dark
             else:
                 for i, (x0, y0, x1, y1) in enumerate(boxes):
                     if x0 <= u < x1 and y0 <= v < y1:
                         base = colours[i]
+                        if i == glare and u < (x0 + x1) / 2:
+                            shine = 0.8     # the light's reflection, over half the swatch
                         break
             light = 0.6 + 0.4 * u / width       # brighter on the right
+            if shine:
+                rgba += bytes([to_byte(base[k] * light * cast[k] + shine) for k in range(3)]) + b"\xff"
+                continue
             rgba += bytes([to_byte(base[k] * light * cast[k]) for k in range(3)]) + b"\xff"
     return thumbnails.encode(w, h, bytes(rgba))
 
@@ -157,6 +165,23 @@ class PhotoTests(unittest.TestCase):
             labs = calibration.read_photo(self.picture, clicked, self.card)
             for got, want in zip(labs, TRUTH, strict=True):
                 self.assertLess(delta_e76(got, want), 3.0)
+
+    def test_says_what_was_corrected(self):
+        reading = calibration.measure(self.picture, self.corners, self.card)
+        self.assertEqual(reading.glare, [])
+        self.assertEqual(reading.brighter, "right")
+        self.assertGreater(reading.brighter_by, 0.3)       # 0.6 to 1.0 across: about half again
+        self.assertEqual(reading.cast, "cool")             # the made-up photo is bluish
+        self.assertIn("right", reading.summary())
+        for got, want in zip(reading.labs, TRUTH, strict=True):
+            self.assertLess(delta_e76(got, want), 3.0)
+
+    def test_finds_a_reflection(self):
+        shiny = self.tmp / "shiny.png"
+        shiny.write_bytes(photo(self.card, TRUTH, self.corners, glare=2))
+        reading = calibration.measure(shiny, self.corners, self.card)
+        self.assertEqual(reading.glare, [2])
+        self.assertIn("reflection", reading.summary())
 
     def test_becomes_a_colour_database(self):
         labs = calibration.read_photo(self.picture, self.corners, self.card)

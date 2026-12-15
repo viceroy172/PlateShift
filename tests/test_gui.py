@@ -1885,6 +1885,87 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(sent[0][1], 2)                     # as you set it
         self.assertEqual(sent[0][0], 1)
 
+    def calibration_setup(self):
+        from test_sendprint import SendTests
+        g = self.gui
+        saved = (g.sendprint.flashforge_detail, g.sendprint.kind_for)
+        g.sendprint.flashforge_detail = lambda conn: SendTests.LOADED["detail"]
+        g.sendprint.kind_for = lambda vendor, key="": "flashforge" if key == FOUR.key else None
+        self.addCleanup(lambda: setattr(g.sendprint, "flashforge_detail", saved[0])
+                        or setattr(g.sendprint, "kind_for", saved[1]))
+        self.app.settings["printer_hosts"] = {FOUR.key: {"host": "10.0.0.5", "serial": "SN", "check_code": "c0de"}}
+        self.app.printer.set(FOUR.label)
+
+    def test_calibration_step_one_makes_the_card(self):
+        app = self.app
+        self.calibration_setup()
+        app.calibration_layers = 2          # a small card: quick to build in a test
+        app.calibrate()
+        c = app.calib
+        # what's loaded, as the printer reports it
+        self.wait(lambda: [v.get() for v, _ in c["rows"]] == ["White", "Red", "Yellow", "Blue"])
+        c["rows"][1][1].set("BMA PLA+")      # its maker, for your notes
+        out = self.tmp / "card - Four.3mf"
+        saved = self.gui.filedialog.asksaveasfilename
+        self.gui.filedialog.asksaveasfilename = lambda **k: str(out)
+        self.addCleanup(setattr, self.gui.filedialog, "asksaveasfilename", saved)
+        c["save_card"]()
+        self.wait(lambda: Path(str(out) + ".card.json").is_file())
+        card = app.settings["calibration_card"]
+        self.assertEqual([ch["color"] for ch in card["card"]["channels"]], ["White", "Red", "Yellow", "Blue"])
+        self.assertEqual(card["filaments"][1], "BMA PLA+")
+        self.assertEqual(json.loads((self.tmp / "settings.json").read_text())["calibration_card"], card)
+
+    def test_calibration_step_two_reads_the_photo(self):
+        from test_calibration import TRUTH, photo, small_card
+
+        from plateshift import colordb
+        app = self.app
+        card = small_card()
+        app.settings["calibration_card"] = {"card": card.to_json(), "filaments": ["", ""]}
+        corners = [(120.0, 90.0), (520.0, 70.0), (560.0, 450.0), (90.0, 420.0)]
+        picture = self.tmp / "IMG_2041.png"
+        picture.write_bytes(photo(card, TRUTH, corners))
+        app.calibrate(step=2)
+        c = app.calib
+        c["open_photo"](picture)
+        self.assertFalse(c["save"].cget("state") == "normal")    # nothing to save yet
+        for x, y in corners:
+            c["click"](x, y)                                      # in the photo's own pixels
+        self.wait(lambda: c["reading"] is not None)
+        self.assertIn("right", str(c["summary"].cget("text")))
+        self.assertEqual(str(c["save"].cget("state")), "normal")
+        c["name"].set("Mine")
+        c["save"].invoke()
+        mine = app.settings["my_colours"]
+        self.assertEqual(mine[0]["name"], "Mine")
+        db = colordb.load(Path(mine[0]["path"]))
+        self.assertEqual((db.name, len(db.entries)), ("Mine", 4))
+        self.assertTrue(Path(mine[0]["path"]).parent.name == "colours")
+        # a reflection: said, and the photo can be taken again
+        shiny = self.tmp / "shiny.png"
+        shiny.write_bytes(photo(card, TRUTH, corners, glare=1))
+        c["open_photo"](shiny)
+        for x, y in corners:
+            c["click"](x, y)
+        self.wait(lambda: c["reading"] is not None)
+        self.assertIn("reflection", str(c["summary"].cget("text")))
+
+    def test_calibrate_from_options(self):
+        app = self.app
+        app.options()
+        buttons = []
+
+        def walk(w):
+            for child in w.winfo_children():
+                if child.winfo_class() == "TButton":
+                    buttons.append(child)
+                walk(child)
+        walk(app.options_page)
+        found = next(b for b in buttons if str(b.cget("text")) == "Calibrate colours…")
+        found.invoke()
+        self.assertTrue(app.calibrate_window.winfo_exists())
+
     def test_result_lines(self):
         from plateshift.testslice import SliceResult
         lines = self.gui.App.result_lines

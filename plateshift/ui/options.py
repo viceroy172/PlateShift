@@ -66,6 +66,8 @@ class Options:
         box.pack(fill="both", expand=True)
         cam = self.build_printers(box)
         ttk.Separator(box).pack(fill="x", pady=12)
+        self.build_colour_options(box)
+        ttk.Separator(box).pack(fill="x", pady=12)
 
         ttk.Label(box, text="Open 3MF files with PlateShift", font=ui_font(10, "bold")).pack(anchor="w")
         state = ttk.Label(box, foreground=MUTED, wraplength=self.px(440), justify="left")
@@ -234,6 +236,17 @@ class Options:
             save_settings(self.settings)
         told.trace_add("write", told_changed)
         return chosen_cam
+
+    def build_colour_options(self, box):
+        """colour prints: your own colours, calibrated for the filaments you have"""
+        ttk.Label(box, text="Colour prints", font=ui_font(10, "bold")).pack(anchor="w")
+        mine = self.settings.get("my_colours") or []
+        ttk.Label(box, foreground=MUTED, wraplength=self.px(560), justify="left",
+                  text=("Your colours: " + "; ".join(f"{e.get('name')} ({e.get('made', '')})" for e in mine))
+                  if mine else "The bundled colours were measured with particular brands. Calibrate for the "
+                               "filaments you have: print a card, photograph it, and PlateShift measures it.").pack(
+            anchor="w", pady=(2, 6))
+        ttk.Button(box, text="Calibrate colours…", command=self.calibrate).pack(anchor="w")
 
     def camera_switched(self, target, on: bool):
         hidden = [k for k in self.settings.get("camera_hidden") or [] if k != target.key]

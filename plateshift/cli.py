@@ -363,14 +363,10 @@ def _calibrate_card(args, target, lib) -> int:
     word = target.slot_word.lower()
     for n, channel in enumerate(card.channels, start=1):
         print(f"  {word} {n}: {channel.colour}")
-    with tempfile.TemporaryDirectory(prefix="plateshift-card-") as tmp:
-        source = calibration.build_card(card, Path(tmp) / named.name)
-        job = pipeline.Job(target, lib, ConvertOptions(), outputs={source: output}, overwrite=True, tester=tester)
-        results = pipeline.run_file(source, job, _Printed(args))
+    results = calibration.make_card_file(card, target, lib, output, tester=tester, events=_Printed(args))
     if not all(r.ok for r in results):
         return 1
     described = Path(str(output) + ".card.json")
-    described.write_text(json.dumps(card.to_json(), indent=1), encoding="utf-8")
     print(f"\nPrint it, then photograph it from straight above in daylight, without flash, the whole card in view.\n"
           f"Then: plateshift calibrate read PHOTO --card \"{described}\" --corners \"X,Y X,Y X,Y X,Y\"\n"
           f"  (where the four dark corner marks are in the photo, in its pixels, going round the card)")

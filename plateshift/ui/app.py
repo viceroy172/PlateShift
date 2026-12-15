@@ -34,6 +34,7 @@ from ..printers import TARGETS
 from ..profiles import ProfileLibrary, default_profile_roots, locate, user_preset_dirs
 from ..slicers import Slicer, find_slicers, open_in
 from ..slicers import show_in_folder as reveal
+from .calibrate import Calibrate
 from .colours import Colours
 from .common import (
     AUTO_PROCESS,
@@ -71,7 +72,7 @@ from .options import Options
 from .printer import Printer
 
 
-class App(Colours, Options, Printer):
+class App(Colours, Options, Printer, Calibrate):
     def __init__(self, root: tk.Tk, initial_files: list[Path]):
         self.root = root
         self.libraries: dict[str, ProfileLibrary] = {}
