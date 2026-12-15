@@ -194,6 +194,22 @@ class SendTests(unittest.TestCase):
         self.assertTrue(sendprint.poor_match("#F4EE2A", "#F82D29"))      # yellow wanted, red loaded
         self.assertFalse(sendprint.poor_match("#F4EE2A", "#FFF245"))     # two yellows
 
+    def test_a_printer_still_showing_the_last_print_is_said_plainly(self):
+        # it refuses uploads until OK is pressed: "couldn't reach the printer" sent people looking
+        # at the wrong thing
+        for raw, word in (("cancel", "cancelled"), ("completed", "finished")):
+            printer = FakePrinter(lambda m, p, h, raw=raw: {"code": 0, "detail": {"status": raw}}
+                                  if p == "/detail" else {"code": 0, "message": "Success"})
+            self.addCleanup(printer.close)
+            sendprint.FLASHFORGE_PORT, saved = printer.port, sendprint.FLASHFORGE_PORT
+            self.addCleanup(setattr, sendprint, "FLASHFORGE_PORT", saved)
+            conn = sendprint.Connection("flashforge", "127.0.0.1", "SN", "code")
+            with self.assertRaises(sendprint.SendError) as e:
+                sendprint.send(conn, self.gcode, start=False, tool_colours=["#FF0000"])
+            self.assertIn(word, str(e.exception))
+            self.assertIn("Clear and set to Ready", str(e.exception))
+            self.assertEqual([r[0] for r in printer.requests], ["POST /detail"])   # nothing uploaded
+
     def test_flashforge_refusal_is_explained(self):
         printer = FakePrinter(lambda m, p, h: {"code": 1, "message": "Parameters is error"})
         self.addCleanup(printer.close)

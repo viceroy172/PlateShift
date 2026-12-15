@@ -224,6 +224,10 @@ def flashforge_slots(detail: dict) -> list[Slot]:
     return slots
 
 
+# a Flashforge waiting for OK on its screen after the last print takes no new file
+WAITING = {"completed": "finished", "cancel": "cancelled", "canceled": "cancelled", "cancelled": "cancelled"}
+
+
 # two filament colours this far apart (CIE76 in Lab) look clearly different: yellow and red are
 # about 60 apart, two makers' yellows under 15
 POOR_MATCH = 30.0
@@ -491,8 +495,14 @@ def send(conn: Connection, gcode: Path, start: bool, tool_colours: list[str] | N
         notes, mappings = [], []
         tools = tool_colours or []
         used = gcode_used(gcode)
+        detail = flashforge_detail(conn)
+        waiting = WAITING.get(str(detail.get("status", "")).lower())
+        if waiting:
+            raise SendError(f"The printer is still showing a {waiting} print and takes no new file until it's "
+                            "cleared. Once the bed is clear, press OK on its screen, or use Clear and set to "
+                            "Ready in PlateShift's Printer tab.")
         if len(tools) > 1 or start:
-            found = flashforge_slots(flashforge_detail(conn))
+            found = flashforge_slots(detail)
             slots = {s.slot: s for s in found}
             if mapping is None:
                 mapping = suggest_slots(tools, found, used)
