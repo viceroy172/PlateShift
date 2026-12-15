@@ -641,8 +641,11 @@ class App(Colours, Options, Printer):
 
     def tab_changed(self):
         """the camera and printer screen only run while their tab is open"""
-        if self.tabs.select() == str(self.options_page):
+        selected = self.tabs.select()
+        # built once each time it's opened (show_tab and the tab's own event both land here)
+        if selected == str(self.options_page) and getattr(self, "shown_tab", None) != selected:
             self.build_options()
+        self.shown_tab = selected
         want = self.cam_want
         if self.printer_tab_open() and want is not None:
             target, kind, host = want

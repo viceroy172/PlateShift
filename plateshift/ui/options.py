@@ -35,8 +35,9 @@ from .common import (
     BRAND_DARK,
     BRAND_MUTED,
     BRAND_TEXT,
-    FAIL_COLOUR,
     MUTED,
+    OK_COLOUR,
+    WARN_COLOUR,
     _display,
     _ignore,
     _model_name,
@@ -112,69 +113,7 @@ class Options:
             self.start_watching() if watch.get() else self.stop_watching()
         watch.trace_add("write", watch_changed)
         ttk.Separator(box).pack(fill="x", pady=12)
-        ttk.Label(box, text="Printer camera", font=ui_font(10, "bold")).pack(anchor="w")
-        cam = tk.BooleanVar(value=bool(self.settings.get("show_camera", True)))
-        ttk.Checkbutton(box, variable=cam, text="Show the printer's camera and screen in the Printer tab while it's online").pack(
-            anchor="w", pady=(4, 0))
-        target = self.target()
-        saved = (self.settings.get("printer_hosts", {}).get(target.key) or {}).get("host", "")
-        if not saved and sendprint.kind_for(target.vendor) == "flashforge":
-            # flash studio may already know where the printer is
-            known = sendprint.flash_studio_match(target.label, sendprint.flash_studio_printers())
-            saved = (known or {}).get("host", "")
-        address = tk.StringVar(value=saved)
-        if camera.kind_for(target):
-            row = ttk.Frame(box)
-            row.pack(anchor="w", pady=(6, 0))
-            ttk.Label(row, text=f"{camera.name(target)} address").pack(side="left")
-            ttk.Entry(row, textvariable=address, width=20).pack(side="left", padx=(8, 0))
-            note = ("Its IP address, on the printer's screen under network settings. "
-                    + ("Its camera shows in the Printer tab." if camera.kind_for(target) == camera.MJPEG
-                       else "Its camera shows here through Edge or Chrome (in a window of its own on a Mac"
-                            " or Linux); without either it opens in your browser."))
-        else:
-            note = f"PlateShift doesn't know how to show the {camera.name(target)}'s camera yet."
-        cam_note = ttk.Label(box, foreground=MUTED, wraplength=self.px(440), justify="left", text=note)
-        cam_note.pack(anchor="w", pady=(2, 0))
-
-        told = tk.BooleanVar(value=bool(self.settings.get("notify_prints", True)))
-        ttk.Checkbutton(box, variable=told, text="Tell me when a print finishes, is cancelled or stops with an "
-                                                 "error").pack(anchor="w", pady=(8, 0))
-
-        def told_changed(*_):
-            self.settings["notify_prints"] = told.get()
-            save_settings(self.settings)
-        told.trace_add("write", told_changed)
-
-        def cam_changed(*_):
-            self.settings["show_camera"] = cam.get()
-            save_settings(self.settings)
-            self.camera_tick()
-        cam.trace_add("write", cam_changed)
-
-        def address_changed(*_):
-            text = address.get().strip()
-            try:
-                host = camera.clean_host(text) if text else ""
-            except camera.CameraError as exc:
-                cam_note.configure(text=str(exc), foreground=FAIL_COLOUR)
-                return
-            cam_note.configure(text=note, foreground=MUTED)
-            hosts = self.settings.setdefault("printer_hosts", {})
-            entry = dict(hosts.get(target.key) or {})   # keeps a Flashforge's serial and check code
-            if entry.get("host", "") == host:
-                return
-            if host:
-                entry["host"] = host
-                hosts[target.key] = entry
-            elif entry:
-                entry.pop("host", None)
-                hosts[target.key] = entry
-            save_settings(self.settings)
-            self.camera_tick()
-        address.trace_add("write", address_changed)
-        if saved and not (self.settings.get("printer_hosts", {}).get(target.key) or {}).get("host"):
-            address_changed()   # found in flash studio: keep it
+        cam = self.build_printers(box)
 
         ttk.Separator(box).pack(fill="x", pady=12)
         ttk.Label(box, text="Load sheet", font=ui_font(10, "bold")).pack(anchor="w")
@@ -211,9 +150,100 @@ class Options:
             save_settings(self.settings)
             self.check_for_updates()
         check.trace_add("write", check_changed)
-        self.options_vars = {"watch": watch, "sheet": sheet, "camera": cam, "address": address,
-                             "notify": told, "updates": check, "update_status": self.update_status,
+        self.options_vars = {"watch": watch, "sheet": sheet, "camera": cam,
+                             "notify": self.notify_var, "updates": check, "update_status": self.update_status,
                              "check_now": lambda: self.check_for_updates(now=True)}  # for tests
+
+    def printers_listed(self) -> list:
+        """the printers the Printers section lists: the one chosen, those with an address saved,
+        and those you added"""
+        hosts = self.settings.get("printer_hosts") or {}
+        mine = {t.key for t in self.my_printers()}
+        chosen = self.target()
+        return [t for t in self.targets if t.key == chosen.key or (hosts.get(t.key) or {}).get("host")
+                or t.key in mine]
+
+    def build_printers(self, box) -> tk.BooleanVar:
+        """everything about each printer in one place: its profiles, its address for sending and
+        its camera. returns the chosen printer's camera switch"""
+        head = ttk.Frame(box)
+        head.pack(fill="x")
+        ttk.Label(head, text="Printers", font=ui_font(10, "bold")).pack(side="left")
+        ttk.Label(head, foreground=MUTED, text="Its profiles, its address for sending, its camera.").pack(
+            side="left", padx=(10, 0))
+        table = ttk.Frame(box)
+        table.pack(fill="x", pady=(6, 0))
+        for column, title in enumerate(("Printer", "Profiles", "Network", "Camera", "")):
+            ttk.Label(table, text=title, foreground=MUTED).grid(row=0, column=column, sticky="w", padx=(0, 18))
+        ttk.Separator(table).grid(row=1, column=0, columnspan=5, sticky="we", pady=(2, 4))
+        hosts = self.settings.get("printer_hosts") or {}
+        hidden = set(self.settings.get("camera_hidden") or [])
+        cams_on = bool(self.settings.get("show_camera", True))
+        mine = {t.key for t in self.my_printers()}
+        chosen_cam = tk.BooleanVar(value=False)
+        self.printer_rows = {}
+        for row, target in enumerate(self.printers_listed(), start=2):
+            cells: dict = {}
+            ttk.Label(table, text=target.label).grid(row=row, column=0, sticky="w", padx=(0, 18), pady=3)
+            profiles = cells["profiles"] = ttk.Label(table, text="checking…", foreground=MUTED)
+            profiles.grid(row=row, column=1, sticky="w", padx=(0, 18))
+            self.background(lambda t=target: self.library(t),
+                            done=lambda _, label=profiles: label.winfo_exists() and label.configure(
+                                text="✓ found", foreground=OK_COLOUR),
+                            failed=lambda exc, label=profiles: label.winfo_exists() and label.configure(
+                                text="⚠ not found" if isinstance(exc, FileNotFoundError) else "✓ found",
+                                foreground=WARN_COLOUR if isinstance(exc, FileNotFoundError) else OK_COLOUR))
+            host = (hosts.get(target.key) or {}).get("host", "")
+            networked = bool(sendprint.kind_for(target.vendor, target.key) or camera.kind_for(target))
+            if not networked:
+                status = "sending not offered"
+            elif not host:
+                status = "no address yet"
+            else:
+                heard = (target.key, host) in getattr(self, "heard", {})
+                status = f"{host} · " + ("answering" if heard else "not answered yet")
+            cells["network"] = ttk.Label(table, text=status, foreground=MUTED if not host else "")
+            cells["network"].grid(row=row, column=2, sticky="w", padx=(0, 18))
+            if camera.kind_for(target):
+                var = cells["camera"] = tk.BooleanVar(value=cams_on and target.key not in hidden)
+                ttk.Checkbutton(table, variable=var, text="Show").grid(row=row, column=3, sticky="w", padx=(0, 18))
+                var.trace_add("write", lambda *_, t=target, v=var: self.camera_switched(t, v.get()))
+                if target.key == self.target().key:
+                    chosen_cam = var
+            else:
+                ttk.Label(table, text="—", foreground=MUTED).grid(row=row, column=3, sticky="w", padx=(0, 18))
+            actions = ttk.Frame(table)
+            actions.grid(row=row, column=4, sticky="e")
+            if networked:
+                cells["edit"] = ttk.Button(actions, text="Edit…", command=lambda t=target: self.edit_printer(t))
+                cells["edit"].pack(side="left")
+            if target.key in mine:
+                cells["remove"] = ttk.Button(actions, text="Remove", command=lambda t=target: self.remove_printer(t))
+                cells["remove"].pack(side="left", padx=(6, 0))
+            self.printer_rows[target.key] = cells
+        row = ttk.Frame(box)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Button(row, text="Add printer…", command=self.printer_wizard).pack(side="left")
+        ttk.Label(row, foreground=MUTED, text="Edit… holds the address, serial number and check code Send uses.").pack(
+            side="left", padx=(10, 0))
+        self.notify_var = told = tk.BooleanVar(value=bool(self.settings.get("notify_prints", True)))
+        ttk.Checkbutton(box, variable=told, text="Tell me when a print finishes, is cancelled or stops with an "
+                                                 "error").pack(anchor="w", pady=(8, 0))
+
+        def told_changed(*_):
+            self.settings["notify_prints"] = told.get()
+            save_settings(self.settings)
+        told.trace_add("write", told_changed)
+        return chosen_cam
+
+    def camera_switched(self, target, on: bool):
+        hidden = [k for k in self.settings.get("camera_hidden") or [] if k != target.key]
+        if not on:
+            hidden.append(target.key)
+        self.settings["camera_hidden"] = hidden
+        self.settings["show_camera"] = True    # now said printer by printer
+        save_settings(self.settings)
+        self.camera_tick()
 
     # --- a new version ---------------------------------------------------------
 

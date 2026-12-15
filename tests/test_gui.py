@@ -1560,16 +1560,73 @@ class WindowTests(unittest.TestCase):
         app.settings["printer_hosts"] = {FOUR.key: {"host": "10.0.0.1", "serial": "SN1", "check_code": "c"}}
         app.printer.set(FOUR.label)
         app.options()
-        address = app.options_vars["address"]
-        self.assertEqual(address.get(), "10.0.0.1")
-        address.set("not an address!")
+        app.printer_rows[FOUR.key]["edit"].invoke()     # the address is in the printer's Edit…
+        dialog = app.printer_dialog
+        self.assertEqual(dialog.vars["host"].get(), "10.0.0.1")
+        dialog.vars["host"].set("not an address!")
+        dialog.save()
+        self.assertTrue(dialog.winfo_exists())          # said what's wrong, stays open
+        self.assertIn("address", str(dialog.problem.cget("text")).lower())
         self.assertEqual(app.settings["printer_hosts"][FOUR.key]["host"], "10.0.0.1")   # not saved
-        address.set("192.168.1.77")
+        dialog.vars["host"].set("192.168.1.77")
+        dialog.save()
         stored = json.loads((self.tmp / "settings.json").read_text())["printer_hosts"][FOUR.key]
         self.assertEqual(stored, {"host": "192.168.1.77", "serial": "SN1", "check_code": "c"})
         self.wait(app.printer_tab_shown)
         app.show_tab("printer")
         self.wait(lambda: bool(app.cam_button.winfo_manager()))   # a K1-style camera: Watch in browser
+
+    def test_one_printers_section_in_options(self):
+        from plateshift import camera
+        app = self.app
+        saved = self.gui.camera.kind_for
+        self.gui.camera.kind_for = lambda t: camera.MJPEG if t.key == FOUR.key else None
+        self.addCleanup(setattr, self.gui.camera, "kind_for", saved)
+        app.settings["printer_hosts"] = {FOUR.key: {"host": "10.0.0.9"}}
+        app.printer.set(ONE.label)
+        app.options()
+        rows = app.printer_rows
+        # the printer chosen, and each with an address saved
+        self.assertEqual(set(rows), {ONE.key, FOUR.key})
+        self.assertIn("10.0.0.9", str(rows[FOUR.key]["network"].cget("text")))
+        self.assertIn("sending not offered", str(rows[ONE.key]["network"].cget("text")))
+        self.wait(lambda: "found" in str(rows[FOUR.key]["profiles"].cget("text")))
+        self.assertTrue(str(rows[FOUR.key]["profiles"].cget("text")).startswith("✓"))
+        # a camera switch per printer that has one
+        self.assertIn("camera", rows[FOUR.key])
+        self.assertNotIn("camera", rows[ONE.key])
+        app.printer.set(FOUR.label)
+        app.options()
+        rows = app.printer_rows
+        self.assertIsNotNone(app.camera_wanted())
+        rows[FOUR.key]["camera"].set(False)
+        self.assertIn(FOUR.key, self.gui.load_settings()["camera_hidden"])
+        self.assertIsNone(app.camera_wanted())
+        rows[FOUR.key]["camera"].set(True)
+        self.assertNotIn(FOUR.key, self.gui.load_settings()["camera_hidden"])
+        # no separate camera section any more
+        texts = []
+
+        def walk(w):
+            for c in w.winfo_children():
+                if c.winfo_class() in ("Label", "TLabel"):
+                    texts.append(str(c.cget("text")))
+                walk(c)
+        walk(app.options_page)
+        self.assertNotIn("Printer camera", texts)
+        self.assertIn("Printers", texts)
+        # a missing printer's profiles are said there too
+        good = app.library
+
+        def missing(target):
+            if target.key == ONE.key:
+                raise FileNotFoundError("none")
+            return good(target)
+        app.library = missing
+        app.libraries.clear()
+        app.printer.set(ONE.label)
+        app.options()
+        self.wait(lambda: "not found" in str(app.printer_rows[ONE.key]["profiles"].cget("text")))
 
     def test_a_k1_camera_window_is_docked_in_the_panel(self):
         from plateshift import camera

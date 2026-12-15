@@ -281,9 +281,9 @@ class Printer:
 
     def camera_wanted(self):
         """(target, kind, address) when the chosen printer's camera could be shown"""
-        if not self.settings.get("show_camera", True):
-            return None
         target = self.target()
+        if not self.settings.get("show_camera", True) or target.key in (self.settings.get("camera_hidden") or []):
+            return None
         kind = camera.kind_for(target)
         host = (self.settings.get("printer_hosts", {}).get(target.key) or {}).get("host", "")
         return (target, kind, host) if kind and host else None
@@ -355,6 +355,11 @@ class Printer:
         if old is not None and old.winfo_exists():
             old.destroy()
         entry = dict((self.settings.get("printer_hosts") or {}).get(target.key) or {})
+        if not entry.get("host") and sendprint.kind_for(target.vendor, target.key) == "flashforge":
+            # flash studio may already know where the printer is, and its serial number and check code
+            known = sendprint.flash_studio_match(target.label, sendprint.flash_studio_printers()) or {}
+            entry = {k: v for k, v in (("host", known.get("host")), ("serial", known.get("serial")),
+                                       ("check_code", known.get("check_code"))) if v} | entry
         win = self.printer_dialog = self.popup()
         win.title(f"{target.label}: network")
         win.transient(self.root)
@@ -369,7 +374,17 @@ class Printer:
             var = win.vars[key] = tk.StringVar(value=entry.get(key, ""))
             ttk.Entry(box, textvariable=var, width=28).grid(row=row, column=1, sticky="w", padx=(10, 0), pady=3)
 
+        win.problem = ttk.Label(box, foreground=FAIL_COLOUR, wraplength=self.px(360), justify="left")
+        win.problem.grid(row=len(fields) + 1, column=0, columnspan=2, sticky="w")
+
         def save():
+            text = win.vars["host"].get().strip()
+            try:
+                host = camera.clean_host(text) if text else ""
+            except camera.CameraError as exc:
+                win.problem.configure(text=str(exc))
+                return
+            win.vars["host"].set(host)
             for key, var in win.vars.items():
                 value = var.get().strip()
                 if value:
