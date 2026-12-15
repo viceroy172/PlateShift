@@ -29,7 +29,9 @@ NAMES = {"micron": "microns", "millimeter": "millimetres", "centimeter": "centim
 
 _MODEL_TAG = re.compile(r"<model\b[^>]*>")
 _UNIT = re.compile(r'(\bunit=")([^"]*)(")')
-_VERTEX = re.compile(r'(<vertex\s+x=")([^"]+)("\s+y=")([^"]+)("\s+z=")([^"]+)(")')
+_VERTEX = re.compile(r"<vertex\b[^>]*>")
+# one of x, y or z in a vertex tag: any order, either quote, any spacing (not "p:x" and the like)
+_COORD = re.compile(r"""(\s)([xyz])(\s*=\s*)(["'])([^"']*)\4""")
 _TRANSFORM = re.compile(r'(<(?:component|item)\b[^>]*?\btransform=")([^"]*)(")')
 
 
@@ -66,12 +68,27 @@ def to_millimetres(xml: str) -> tuple[str, str | None]:
     if factor is None or factor == 1.0:
         return xml, None
 
+    count = 0
+
     def vertex(m: re.Match) -> str:
-        try:
-            x, y, z = (float(m.group(i)) * factor for i in (2, 4, 6))
-        except ValueError:
-            return m.group(0)
-        return f"{m.group(1)}{_num(x)}{m.group(3)}{_num(y)}{m.group(5)}{_num(z)}{m.group(7)}"
+        nonlocal count
+        count += 1
+        seen = set()
+
+        def coord(c: re.Match) -> str:
+            seen.add(c.group(2))
+            try:
+                value = float(c.group(5)) * factor
+            except ValueError:
+                raise ValueError(f"vertex {count} has a {c.group(2)} that isn't a number: "
+                                 f"{m.group(0)[:80]}") from None
+            return f"{c.group(1)}{c.group(2)}{c.group(3)}{c.group(4)}{_num(value)}{c.group(4)}"
+
+        tag = _COORD.sub(coord, m.group(0))
+        if seen != {"x", "y", "z"}:
+            # left as it is, it would be the wrong size beside the rest of the model
+            raise ValueError(f"vertex {count} lacks {', '.join(sorted({'x', 'y', 'z'} - seen))}: {m.group(0)[:80]}")
+        return tag
 
     xml = _VERTEX.sub(vertex, xml)
     xml = _TRANSFORM.sub(lambda m: m.group(1) + _scale_transform(m.group(2), factor) + m.group(3), xml)

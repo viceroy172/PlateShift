@@ -55,6 +55,32 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(units.unknown(xml), "furlong")
         self.assertIsNone(units.unknown(MODEL.format(unit="inch")))
 
+    def test_vertices_written_any_way_the_format_allows(self):
+        # xml allows attributes in any order, either quote and any spacing, and other
+        # attributes beside them: every vertex must scale, or part of the model is the wrong size
+        xml = MODEL.format(unit="centimeter").replace(
+            '<vertex x="1.5" y="2" z="0.25"/>',
+            "<vertex z='0.25'  x=\"1.5\"\n y='2' p:extra=\"keep\" />"
+            '<vertex\tx="1" y="1" z="1"></vertex>')
+        out, unit = units.to_millimetres(xml)
+        self.assertEqual(unit, "centimeter")
+        self.assertIn("z='2.5'", out)
+        self.assertIn('x="15"', out)
+        self.assertIn("y='20'", out)
+        self.assertIn('p:extra="keep"', out)            # left as it was
+        self.assertIn('<vertex\tx="10" y="10" z="10"></vertex>', out)
+
+    def test_a_vertex_that_cant_be_read_stops_it(self):
+        # rather than a model with some parts ten times the size of the rest
+        for bad in ('<vertex x="1" y="oops" z="1"/>', '<vertex x="1" y="2"/>'):
+            xml = MODEL.format(unit="centimeter").replace('<vertex x="0" y="0" z="0"/>', bad)
+            with self.assertRaises(ValueError) as e:
+                units.to_millimetres(xml)
+            self.assertIn("vertex", str(e.exception))
+        # in millimetres nothing is rewritten, so nothing to stop
+        xml = MODEL.format(unit="millimeter").replace('<vertex x="0" y="0" z="0"/>', '<vertex x="1" y="2"/>')
+        self.assertEqual(units.to_millimetres(xml)[1], None)
+
 
 class ConvertInOtherUnitsTests(unittest.TestCase):
     def setUp(self):
