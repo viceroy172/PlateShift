@@ -99,10 +99,42 @@ class JpegTests(unittest.TestCase):
             with self.assertRaises(jpeg.JpegError):
                 jpeg.decode(bad, 2)
 
-    def test_progressive_is_refused(self):
+    def test_lossless_and_arithmetic_are_refused(self):
         sof = RED_BLUE.index(b"\xff\xc0")
-        with self.assertRaises(jpeg.JpegError):
-            jpeg.decode(RED_BLUE[:sof] + b"\xff\xc2" + RED_BLUE[sof + 2:], 2)
+        for marker in (b"\xff\xc3", b"\xff\xc9"):
+            with self.assertRaises(jpeg.JpegError):
+                jpeg.decode(RED_BLUE[:sof] + marker + RED_BLUE[sof + 2:], 2)
+
+
+DATA = Path(__file__).resolve().parent / "data" / "jpeg"
+
+
+class ProgressiveTests(unittest.TestCase):
+    """phones often save photos as progressive JPEGs: the picture comes in several passes,
+    rough first. Each picture here was saved both ways with the same quality, so the
+    numbers in it are the same and it must come out the same, pixel for pixel"""
+
+    def same(self, progressive: str, baseline: str):
+        want_data = (DATA / baseline).read_bytes()
+        got_data = (DATA / progressive).read_bytes()
+        for scale in (1, 2, 4):
+            want = jpeg.decode(want_data, scale)
+            got = jpeg.decode(got_data, scale)
+            self.assertEqual(got[:2], want[:2], scale)
+            self.assertEqual(got[2], want[2], scale)
+
+    def test_colour(self):
+        self.same("photo_progressive.jpg", "photo_baseline.jpg")
+
+    def test_grey(self):
+        self.same("grey_progressive.jpg", "grey_baseline.jpg")
+
+    def test_with_restart_markers(self):
+        self.same("photo_progressive_restarts.jpg", "photo_baseline.jpg")
+
+    def test_size(self):
+        w, h, rgb = jpeg.decode((DATA / "photo_progressive.jpg").read_bytes(), 1)
+        self.assertEqual((w, h, len(rgb)), (45, 29, 45 * 29 * 3))
 
 
 class FakeReply:

@@ -4,7 +4,8 @@
 Tk can show PNG, GIF and PPM but not JPEG, and PlateShift uses nothing outside
 Python's standard library, so camera frames are decoded here. Only what printer
 cameras send is handled: baseline (sequential, Huffman) JPEG with 1 or 3 components,
-any sampling factors, restart markers allowed. Frames are decoded at half or quarter
+any sampling factors, restart markers allowed. Progressive JPEG, which phones often save
+photos as, is read too (for photos of a calibration card), more slowly. Frames are decoded at half or quarter
 size, which needs only the low-frequency corner of each block: much less work, and a
 preview doesn't need more.
 
@@ -71,7 +72,9 @@ def _reduced_idct(n: int) -> list[list[float]]:
 def _parse(data: bytes):
     if data[:2] != b"\xff\xd8":
         raise JpegError("not a JPEG")
-    quant, huff, frame, restart = {}, {}, None, 0
+    quant: dict = {}
+    huff: dict = {}
+    frame, restart = None, 0
     i = 2
     while i + 4 <= len(data):
         if data[i] != 0xFF:
@@ -83,36 +86,13 @@ def _parse(data: bytes):
         length = int.from_bytes(data[i + 2:i + 4], "big")
         body = data[i + 4:i + 2 + length]
         if marker == 0xDB:
-            j = 0
-            while j < len(body):
-                precision, tid = body[j] >> 4, body[j] & 15
-                size = 128 if precision else 64
-                raw = body[j + 1:j + 1 + size]
-                values = ([int.from_bytes(raw[k:k + 2], "big") for k in range(0, 128, 2)] if precision
-                          else list(raw))
-                table = [0] * 64
-                for k, v in enumerate(values):
-                    table[ZIGZAG[k]] = v
-                quant[tid] = table
-                j += 1 + size
+            _read_quant(body, quant)
         elif marker == 0xC4:
-            j = 0
-            while j < len(body):
-                cls, tid = body[j] >> 4, body[j] & 15
-                counts = body[j + 1:j + 17]
-                total = sum(counts)
-                huff[(cls, tid)] = _lut(counts, body[j + 17:j + 17 + total])
-                j += 17 + total
+            _read_huff(body, huff)
         elif marker == 0xC0 or marker == 0xC1:
-            height = int.from_bytes(body[1:3], "big")
-            width = int.from_bytes(body[3:5], "big")
-            comps = []
-            for k in range(body[5]):
-                cid, samp, tq = body[6 + 3 * k], body[7 + 3 * k], body[8 + 3 * k]
-                comps.append({"id": cid, "h": samp >> 4, "v": samp & 15, "tq": tq})
-            frame = (width, height, comps)
-        elif marker in (0xC2, 0xC3) or 0xC5 <= marker <= 0xCF and marker != 0xC8 and marker != 0xCC:
-            raise JpegError("only baseline JPEG is supported")
+            frame = _read_frame(body)
+        elif marker == 0xC3 or 0xC5 <= marker <= 0xCF and marker != 0xC8 and marker != 0xCC:
+            raise JpegError("only baseline and progressive JPEG are supported")
         elif marker == 0xDD:
             restart = int.from_bytes(body[:2], "big")
         elif marker == 0xDA:
@@ -133,10 +113,65 @@ def _parse(data: bytes):
     raise JpegError("no image data")
 
 
+def _read_quant(body: bytes, quant: dict) -> None:
+    j = 0
+    while j < len(body):
+        precision, tid = body[j] >> 4, body[j] & 15
+        size = 128 if precision else 64
+        raw = body[j + 1:j + 1 + size]
+        values = ([int.from_bytes(raw[k:k + 2], "big") for k in range(0, 128, 2)] if precision
+                  else list(raw))
+        table = [0] * 64
+        for k, v in enumerate(values):
+            table[ZIGZAG[k]] = v
+        quant[tid] = table
+        j += 1 + size
+
+
+def _read_huff(body: bytes, huff: dict) -> None:
+    j = 0
+    while j < len(body):
+        cls, tid = body[j] >> 4, body[j] & 15
+        counts = body[j + 1:j + 17]
+        total = sum(counts)
+        huff[(cls, tid)] = _lut(counts, body[j + 17:j + 17 + total])
+        j += 17 + total
+
+
+def _read_frame(body: bytes):
+    height = int.from_bytes(body[1:3], "big")
+    width = int.from_bytes(body[3:5], "big")
+    comps = []
+    for k in range(body[5]):
+        cid, samp, tq = body[6 + 3 * k], body[7 + 3 * k], body[8 + 3 * k]
+        comps.append({"id": cid, "h": samp >> 4, "v": samp & 15, "tq": tq})
+    if not comps or width == 0 or height == 0 or any(c["h"] == 0 or c["v"] == 0 for c in comps):
+        raise JpegError("bad frame header")
+    return width, height, comps
+
+
+def _is_progressive(data: bytes) -> bool:
+    """whether the frame header, before the first scan, is a progressive one"""
+    i = 2
+    while i + 4 <= len(data) and data[i] == 0xFF:
+        marker = data[i + 1]
+        if marker == 0xFF:
+            i += 1
+            continue
+        if marker == 0xC2:
+            return True
+        if marker in (0xC0, 0xC1, 0xDA):
+            return False
+        i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
+    return False
+
+
 def decode(data: bytes, scale: int = 2) -> tuple[int, int, bytes]:
     """(width, height, RGB bytes) at 1/scale size; scale is 1, 2 or 4"""
     if scale not in (1, 2, 4):
         raise ValueError("scale must be 1, 2 or 4")
+    if data[:2] == b"\xff\xd8" and _is_progressive(data):
+        return _decode_progressive(data, scale)
     n = 8 // scale
     frame, order, quant, huff, restart, scan = _parse(data)
     width, height, comps = frame
@@ -243,6 +278,236 @@ def _decode_segment(data, order, huff, keep, m, n, first, last, mcux):
                         k += 1
                     _put_block(plane, stride, ((my * cv + by) * stride + (mx * ch + bx)) * n,
                                coeffs, m, n, only_dc)
+
+
+class _Bits:
+    """the bits of one stretch of scan data (between restart markers), stuffing removed"""
+    __slots__ = ("data", "size", "pos", "acc", "n")
+
+    def __init__(self, data: bytes):
+        self.data, self.size, self.pos, self.acc, self.n = data, len(data), 0, 0, 0
+
+    def _fill(self, need: int) -> None:
+        while self.n < need:
+            self.acc = ((self.acc & ((1 << self.n) - 1)) << 8) | (self.data[self.pos] if self.pos < self.size else 0)
+            self.pos += 1
+            self.n += 8
+
+    def huff(self, lut) -> int:
+        self._fill(16)
+        e = lut[(self.acc >> (self.n - 16)) & 0xFFFF]
+        if not e:
+            raise JpegError("bad Huffman code")
+        self.n -= e >> 8
+        return e & 255
+
+    def bits(self, k: int) -> int:
+        if not k:
+            return 0
+        self._fill(k)
+        self.n -= k
+        return (self.acc >> self.n) & ((1 << k) - 1)
+
+    def signed(self, k: int) -> int:
+        """k bits as a coefficient: the low half of the range stands for negative values"""
+        v = self.bits(k)
+        return v - (1 << k) + 1 if k and v < (1 << (k - 1)) else v
+
+
+def _decode_progressive(data: bytes, scale: int) -> tuple[int, int, bytes]:
+    """a progressive JPEG: the scans each add to every block's coefficients (more of them,
+    or one more bit of them), so all are kept until the last scan, then turned into pixels"""
+    n = 8 // scale
+    quant: dict = {}
+    huff: dict = {}
+    frame = None
+    restart = 0
+    coef: dict[int, list[int]] = {}
+    size = len(data)
+    i = 2
+    while i + 4 <= size:
+        if data[i] != 0xFF:
+            raise JpegError("damaged JPEG")
+        marker = data[i + 1]
+        if marker == 0xFF:
+            i += 1
+            continue
+        if marker == 0xD9:
+            break
+        length = int.from_bytes(data[i + 2:i + 4], "big")
+        body = data[i + 4:i + 2 + length]
+        if marker == 0xDB:
+            _read_quant(body, quant)
+        elif marker == 0xC4:
+            _read_huff(body, huff)
+        elif marker == 0xC2:
+            frame = _read_frame(body)
+            width, height, comps = frame
+            hmax = max(c["h"] for c in comps)
+            vmax = max(c["v"] for c in comps)
+            mcux, mcuy = (width + 8 * hmax - 1) // (8 * hmax), (height + 8 * vmax - 1) // (8 * vmax)
+            for c in comps:
+                c["bw"], c["bh"] = mcux * c["h"], mcuy * c["v"]
+                # the blocks a scan of this component alone covers: only those in the picture
+                c["cw"] = (-(-width * c["h"] // hmax) + 7) // 8
+                c["ch"] = (-(-height * c["v"] // vmax) + 7) // 8
+                coef[id(c)] = [0] * (c["bw"] * c["bh"] * 64)
+        elif marker == 0xDD:
+            restart = int.from_bytes(body[:2], "big")
+        elif marker == 0xDA:
+            if frame is None:
+                raise JpegError("scan before frame header")
+            ns = body[0]
+            order = []
+            for k in range(ns):
+                cid, tables = body[1 + 2 * k], body[2 + 2 * k]
+                comp = next((c for c in frame[2] if c["id"] == cid), None)
+                if comp is None:
+                    raise JpegError("scan names an unknown component")
+                comp["td"], comp["ta"] = tables >> 4, tables & 15
+                order.append(comp)
+            ss, se, ah, al = body[1 + 2 * ns], body[2 + 2 * ns], body[3 + 2 * ns] >> 4, body[3 + 2 * ns] & 15
+            if ss > se or se > 63 or (ss == 0) != (se == 0) or (ss and ns != 1):
+                raise JpegError("bad progressive scan")
+            start = end = i + 2 + length
+            while True:      # the scan's data runs to the next marker that isn't a restart
+                end = data.find(b"\xff", end)
+                if end < 0 or end + 1 >= size:
+                    end = size
+                    break
+                following = data[end + 1]
+                if following == 0 or 0xD0 <= following <= 0xD7:
+                    end += 2
+                elif following == 0xFF:
+                    end += 1
+                else:
+                    break
+            _progressive_scan(data[start:end], order, frame, huff, coef, restart, ss, se, ah, al)
+            i = end
+            continue
+        i += 2 + length
+    if frame is None:
+        raise JpegError("no image data")
+    width, height, comps = frame
+    hmax = max(c["h"] for c in comps)
+    vmax = max(c["v"] for c in comps)
+    m = _reduced_idct(n)
+    kept = [(z, (z // 8) * n + z % 8) for z in range(64) if z // 8 < n and z % 8 < n]
+    f = [0.0] * (n * n)
+    for c in comps:
+        q = quant.get(c["tq"])
+        if q is None:
+            raise JpegError("missing quantisation table")
+        stride = c["bw"] * n
+        plane = c["plane"] = bytearray(stride * c["bh"] * n)
+        blocks = coef[id(c)]
+        for by in range(c["bh"]):
+            for bx in range(c["bw"]):
+                base = (by * c["bw"] + bx) * 64
+                only_dc = True
+                for z, spot in kept:
+                    v = blocks[base + z]
+                    f[spot] = v * q[z]
+                    if v and z:
+                        only_dc = False
+                _put_block(plane, stride, (by * stride + bx) * n, f, m, n, only_dc)
+    out_w, out_h = (width + scale - 1) // scale, (height + scale - 1) // scale
+    return out_w, out_h, _to_rgb(comps, hmax, vmax, out_w, out_h, n)
+
+
+def _progressive_scan(scan, order, frame, huff, coef, restart, ss, se, ah, al):
+    width, height, comps = frame
+    hmax = max(c["h"] for c in comps)
+    vmax = max(c["v"] for c in comps)
+    mcux = (width + 8 * hmax - 1) // (8 * hmax)
+    mcuy = (height + 8 * vmax - 1) // (8 * vmax)
+    # the blocks in the order the scan gives them: MCU by MCU when it has several
+    # components, otherwise that one component's blocks row by row
+    if len(order) == 1:
+        c = order[0]
+        units = [[(c, (by * c["bw"] + bx) * 64)] for by in range(c["ch"]) for bx in range(c["cw"])]
+    else:
+        units = []
+        for my in range(mcuy):
+            for mx in range(mcux):
+                units.append([(c, ((my * c["v"] + v) * c["bw"] + mx * c["h"] + h) * 64)
+                              for c in order for v in range(c["v"]) for h in range(c["h"])])
+    for c in order:
+        if (0 if ss == 0 else 1, c["td"] if ss == 0 else c["ta"]) not in huff and not (ss == 0 and ah):
+            raise JpegError("missing Huffman table")
+    segments = _RST.split(scan) if restart else [scan]
+    per_segment = restart or len(units)
+    p1, m1 = 1 << al, -1 << al
+    for number, segment in enumerate(segments):
+        first = number * per_segment
+        if first >= len(units):
+            break
+        bits = _Bits(segment.replace(b"\xff\x00", b"\xff"))
+        preds = {id(c): 0 for c in order}
+        eobrun = 0
+        for unit in units[first:first + per_segment]:
+            for c, base in unit:
+                block = coef[id(c)]
+                if ss == 0:                     # DC
+                    if ah == 0:
+                        t = bits.huff(huff[(0, c["td"])])
+                        preds[id(c)] += bits.signed(t)
+                        block[base] = preds[id(c)] * p1
+                    elif bits.bits(1):
+                        block[base] |= p1
+                elif ah == 0:                   # AC, first pass
+                    if eobrun:
+                        eobrun -= 1
+                        continue
+                    lut = huff[(1, c["ta"])]
+                    k = ss
+                    while k <= se:
+                        rs = bits.huff(lut)
+                        r, s = rs >> 4, rs & 15
+                        if not s:
+                            if r < 15:
+                                eobrun = (1 << r) - 1 + bits.bits(r)
+                                break
+                            k += 16
+                            continue
+                        k += r
+                        if k > 63:
+                            raise JpegError("bad progressive scan")
+                        block[base + ZIGZAG[k]] = bits.signed(s) * p1
+                        k += 1
+                else:                           # AC, one more bit
+                    lut = huff[(1, c["ta"])]
+                    k = ss
+                    if not eobrun:
+                        while k <= se:
+                            rs = bits.huff(lut)
+                            r, s = rs >> 4, rs & 15
+                            value = 0
+                            if s:
+                                value = p1 if bits.bits(1) else m1
+                            elif r < 15:
+                                eobrun = (1 << r) + bits.bits(r)
+                                break
+                            while k <= se:
+                                z = base + ZIGZAG[k]
+                                if block[z]:
+                                    if bits.bits(1) and not block[z] & p1:
+                                        block[z] += p1 if block[z] > 0 else m1
+                                else:
+                                    if r == 0:
+                                        if value:
+                                            block[z] = value
+                                        k += 1
+                                        break
+                                    r -= 1
+                                k += 1
+                    if eobrun:
+                        while k <= se:
+                            z = base + ZIGZAG[k]
+                            if block[z] and bits.bits(1) and not block[z] & p1:
+                                block[z] += p1 if block[z] > 0 else m1
+                            k += 1
+                        eobrun -= 1
 
 
 def _put_block(plane, stride, origin, f, m, n, only_dc):
