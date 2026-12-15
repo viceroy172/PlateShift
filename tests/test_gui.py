@@ -2018,6 +2018,75 @@ class WindowTests(unittest.TestCase):
         self.assertIn("another card", str(c["summary"].cget("text")))
         self.assertNotEqual(str(c["save"].cget("state")), "normal")
 
+    def picture(self, name="sunset.png") -> Path:
+        """a small picture: a red half and a blue half"""
+        from plateshift import thumbnails
+        path = self.tmp / name
+        rows = [[(220, 30, 30, 255)] * 6 + [(30, 60, 200, 255)] * 6 for _ in range(8)]
+        path.write_bytes(thumbnails.encode(12, 8, bytes(v for row in rows for px in row for v in px)))
+        return path
+
+    def test_colour_print_from_a_picture(self):
+        from test_calibration import TRUTH, small_card
+
+        from plateshift import calibration
+        app = self.app
+        app.printer.set(FOUR.label)
+        mine = calibration.save_colordb(small_card(), TRUTH, self.tmp / "mine.json", name="Mine")
+        app.settings["my_colours"] = [{"name": "Mine", "path": str(mine), "loaded": ["White", "Blue"],
+                                       "material": "PLA"}]
+        picture = self.picture()
+        app.colour_print(picture)
+        p = app.cprint
+        self.assertEqual(p["sets"][0], "Mine")              # your own colours first, and chosen
+        self.assertEqual(p["set"].get(), "Mine")
+        self.assertTrue(any("CMYW" in name for name in p["sets"]))   # the measured brands too
+        self.wait(lambda: p["preview"] is not None)
+        self.assertIn("Toolhead 1", p["load"].cget("text"))
+        self.assertIn("White", p["load"].cget("text"))
+        p["width"].set("30")
+        self.wait(lambda: "71 × 48 pixels" in p["size"].cget("text"))   # 30 mm in 0.42 mm pixels
+        ran = []
+        app.run = lambda files, **k: ran.append((list(files), k))
+        p["make"].invoke()
+        self.wait(lambda: ran)
+        files, k = ran[0]
+        self.assertTrue(files[0].is_file())                # the colour print, made to convert
+        output = k["outputs"][files[0]]
+        self.assertEqual(output.parent, picture.parent)    # saved beside the picture
+        self.assertIn("colour print", output.name)
+        self.assertEqual(k["target"].key, FOUR.key)
+        self.assertTrue(k["as_made"])                       # its own layer heights, not your print profile
+
+    def test_colour_print_follows_what_is_loaded(self):
+        self.calibration_setup()                            # the printer reports white, red, yellow, blue
+        app = self.app
+        app.colour_print(self.picture())
+        p = app.cprint
+        rybw = next(name for name in p["sets"] if "RYBW" in name and "Bambu" in name)
+        p["set"].set(rybw)
+        # Bambu Lab's RYBW set is white, yellow, red, blue: each goes to the toolhead holding it
+        self.wait(lambda: "Toolhead 2: Red" in p["load"].cget("text"))
+        self.assertIn("Toolhead 3: Yellow", p["load"].cget("text"))
+        cmyw = next(name for name in p["sets"] if "CMYW" in name and "Bambu" in name)
+        p["set"].set(cmyw)
+        self.wait(lambda: "isn't loaded" in p["note"].cget("text"))   # cyan and magenta aren't
+        self.assertEqual(str(p["make"].cget("state")), "normal")      # still made: load them, then print
+
+    def test_colour_print_needs_the_toolheads(self):
+        app = self.app
+        app.printer.set(ONE.label)
+        app.colour_print(self.picture())
+        p = app.cprint
+        self.wait(lambda: "toolheads" in p["note"].cget("text") or "slots" in p["note"].cget("text"))
+        self.assertNotEqual(str(p["make"].cget("state")), "normal")
+
+    def test_dropping_a_picture_opens_colour_print(self):
+        app = self.app
+        picture = self.picture("logo.png")
+        app.handle_files([picture])
+        self.assertEqual(app.cprint["picture"], picture)
+
     def test_calibrate_from_options(self):
         app = self.app
         app.options()

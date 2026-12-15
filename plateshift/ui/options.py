@@ -246,7 +246,10 @@ class Options:
                   if mine else "The bundled colours were measured with particular brands. Calibrate for the "
                                "filaments you have: print a card, photograph it, and PlateShift measures it.").pack(
             anchor="w", pady=(2, 6))
-        ttk.Button(box, text="Calibrate colours…", command=self.calibrate).pack(anchor="w")
+        row = ttk.Frame(box)
+        row.pack(anchor="w")
+        ttk.Button(row, text="Make a colour print…", command=self.colour_print).pack(side="left")
+        ttk.Button(row, text="Calibrate colours…", command=self.calibrate).pack(side="left", padx=(6, 0))
 
     def camera_switched(self, target, on: bool):
         hidden = [k for k in self.settings.get("camera_hidden") or [] if k != target.key]

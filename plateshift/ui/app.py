@@ -35,6 +35,7 @@ from ..profiles import ProfileLibrary, default_profile_roots, locate, user_prese
 from ..slicers import Slicer, find_slicers, open_in
 from ..slicers import show_in_folder as reveal
 from .calibrate import Calibrate
+from .pictures import PICTURES, Pictures
 from .colours import Colours
 from .common import (
     AUTO_PROCESS,
@@ -72,7 +73,7 @@ from .options import Options
 from .printer import Printer
 
 
-class App(Colours, Options, Printer, Calibrate):
+class App(Colours, Options, Printer, Calibrate, Pictures):
     def __init__(self, root: tk.Tk, initial_files: list[Path]):
         self.root = root
         self.libraries: dict[str, ProfileLibrary] = {}
@@ -223,6 +224,10 @@ class App(Colours, Options, Printer, Calibrate):
         self.hint.pack(pady=(self.px(6), self.px(12)))
         self.button = self.primary_button(inside, "Choose 3MF files…", self.choose)
         self.button.pack()
+        picture = tk.Label(inside, text="Or make a colour print from a picture…", bg=DROP_BACK, fg=PRIMARY,
+                           cursor="hand2", font=ui_font(9, "underline"))
+        picture.pack(pady=(self.px(10), 0))
+        picture.bind("<Button-1>", lambda e: self.colour_print())
         self.drop_inside = self.drop_zone.create_window(0, 0, window=inside)
         self.drop_zone.bind("<Configure>", self.draw_drop_zone)
         # the last run, to make again: for another printer or print profile, or just the failed ones
@@ -609,6 +614,10 @@ class App(Colours, Options, Printer, Calibrate):
     def handle_files(self, files):
         if self.busy:
             return
+        pictures = [Path(f) for f in files if Path(f).suffix.lower() in PICTURES]
+        if pictures and len(pictures) == len(files):
+            self.colour_print(pictures[0])     # a picture: made into a colour print
+            return
         files, notes = inputs.expand(files, [t.suffix for t in self.targets])
         for note in notes:
             self.write(f"  {note}")
@@ -727,14 +736,15 @@ class App(Colours, Options, Printer, Calibrate):
 
     def run(self, files: list[Path], plan=None, merge=None, overrides=None, colours=None, target=None,
             outputs: dict[Path, Path] | None = None, plates: list[int] | None = None, split: bool = False,
-            pause_swaps: bool = False):
-        # plates: the ones to keep (all when None); split: a file for each of them
+            pause_swaps: bool = False, as_made: bool = False):
+        # plates: the ones to keep (all when None); split: a file for each of them. as_made: the
+        # file's own print settings (a colour print's thin layers), not the print profile chosen
         # a plan is only valid for the printer it was made for
         target = target or self.target()
         testing = self.check.get() and self.tester is not None
         options = ConvertOptions(
             overrides=overrides or {}, merge=merge, plan=plan if len(files) == 1 else None, colours=colours or {},
-            process=self.chosen_process() if target.key == self.target().key else None,
+            process=self.chosen_process() if target.key == self.target().key and not as_made else None,
             keep_design=self.keep_design.get(), keep_speeds=self.keep_speeds.get(), plates=plates,
             prices=dict(self.prices), pause_swaps=pause_swaps)
         tester = self.tester if testing else None
