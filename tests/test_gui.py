@@ -760,19 +760,72 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: not app.printer_tab_shown())
         self.assertFalse(streams[-1].running)
         self.assertEqual(app.tabs.select(), str(app.convert_page))
-        # back, but the printer is off: no tab
+        # back, but the printer is off: the tab stays, saying so, with nothing streaming
         state["up"] = False
         app.printer.set(FOUR.label)
+        self.wait(app.printer_tab_shown)
         for _ in range(20):
             self.root.update()
             time.sleep(0.02)
-        self.assertFalse(app.printer_tab_shown())
+        self.assertTrue(app.printer_tab_shown())
+        self.assertFalse(any(s.running for s in streams))
         # switched off in Options
         state["up"] = True
         app.options()
         app.options_vars["camera"].set(False)
         self.root.update()
         self.assertFalse(app.printer_tab_shown())
+
+    def test_the_printer_tab_says_why_theres_no_answer(self):
+        from plateshift import camera
+        app = self.app
+
+        class FakeStream:
+            def __init__(self, host, on_frame, on_end, scale=2, max_fps=None):
+                self.running = False
+
+            def start(self):
+                self.running = True
+                return self
+
+            def stop(self):
+                self.running = False
+
+        state = {"up": False}
+        saved = (self.gui.camera.kind_for, self.gui.camera.online, self.gui.camera.MjpegStream)
+        self.gui.camera.kind_for = lambda t: camera.MJPEG if t.key == FOUR.key else None
+        self.gui.camera.online = lambda kind, host: state["up"]
+        self.gui.camera.MjpegStream = FakeStream
+        self.addCleanup(lambda: setattr(self.gui.camera, "kind_for", saved[0])
+                        or setattr(self.gui.camera, "online", saved[1])
+                        or setattr(self.gui.camera, "MjpegStream", saved[2]))
+        app.settings["printer_hosts"] = {FOUR.key: {"host": "192.168.1.50"}}
+        app.printer.set(FOUR.label)
+        self.wait(app.printer_tab_shown)
+        app.show_tab("printer")
+        self.wait(lambda: app.silent_panel.winfo_ismapped())
+        self.assertFalse(app.cam_panel.winfo_ismapped())
+        self.assertIn("isn't answering", str(app.silent_title.cget("text")))
+        self.assertIn("192.168.1.50", str(app.silent_text.cget("text")))
+        self.assertIn("switched off", str(app.silent_causes.cget("text")))
+        # switched on: Check again finds it, and the camera takes the panel's place
+        state["up"] = True
+        app.silent_again.invoke()
+        self.wait(lambda: app.cam_panel.winfo_ismapped() and not app.silent_panel.winfo_ismapped())
+        # off again, and its address changed: put right from here
+        state["up"] = False
+        app.camera_show(None)
+        app.cam_current = None
+        app.camera_tick()
+        self.wait(lambda: app.silent_panel.winfo_ismapped())
+        app.silent_change.invoke()
+        dialog = app.printer_dialog
+        self.assertEqual(dialog.vars["host"].get(), "192.168.1.50")
+        dialog.vars["host"].set(" 192.168.1.77 ")
+        dialog.save()
+        self.assertEqual(app.settings["printer_hosts"][FOUR.key]["host"], "192.168.1.77")
+        self.assertEqual(self.gui.load_settings()["printer_hosts"][FOUR.key]["host"], "192.168.1.77")
+        self.assertIn("192.168.1.77", str(app.silent_text.cget("text")))
 
     def test_sending_opens_the_printer_tab(self):
         from plateshift import camera

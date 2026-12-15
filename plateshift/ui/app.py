@@ -317,6 +317,26 @@ class App(Colours, Options, Printer):
         self.cam_after = None
         self.cam_want = None     # (target, kind, address) whose tab is shown
         self.cam_switch = False  # open the printer tab once it's there (after sending)
+        # a saved printer that doesn't answer: why, and what to do about it
+        self.heard: dict[tuple[str, str], float] = {}   # (printer, address) -> when it last answered
+        self.silent_panel = ttk.Frame(self.printer_page, padding=(0, 6, 0, 0))
+        self.silent_title = ttk.Label(self.silent_panel, font=ui_font(12, "bold"))
+        self.silent_title.pack(anchor="w")
+        self.silent_text = ttk.Label(self.silent_panel, wraplength=self.px(560), justify="left")
+        self.silent_text.pack(anchor="w", pady=(self.px(8), 0))
+        self.silent_causes = ttk.Label(self.silent_panel, justify="left", text=(
+            "Most likely:\n• It's switched off or asleep.\n• Its address changed: the router gave it a new one.\n"
+            "• This computer is on another network (guest wifi, a VPN)."))
+        self.silent_causes.pack(anchor="w", pady=(self.px(10), 0))
+        row = ttk.Frame(self.silent_panel)
+        row.pack(anchor="w", pady=(self.px(14), 0))
+        self.silent_again = self.primary_button(row, "Check again", lambda: self.check_printer_again())
+        self.silent_again.pack(side="left")
+        self.silent_change = ttk.Button(row, text="Change address…", command=lambda: self.edit_printer(self.target()))
+        self.silent_change.pack(side="left", padx=(6, 0))
+        ttk.Label(self.silent_panel, foreground=MUTED, wraplength=self.px(560), justify="left",
+                  text="The tab stays while an address is saved for this printer. The camera and printer "
+                       "screen can be switched off in Options.").pack(anchor="w", pady=(self.px(14), 0))
         # the printer's own screen: temperatures, filaments, the job
         self.screen = screen.Panel(self.printer_page, on_clear=self.screen_clear, on_action=self.screen_action,
                                    scale=self.scale)
@@ -635,6 +655,10 @@ class App(Colours, Options, Printer):
     def camera_available(self, want):
         """the chosen printer's camera can be shown (or not): its tab comes and goes"""
         self.cam_want = want
+        self.silent_panel.pack_forget()
+        if want is not None and not self.cam_panel.winfo_manager():
+            self.cam_panel.pack(side="left", anchor="n",
+                                before=self.screen.frame if self.screen.frame.winfo_manager() else None)
         if want is None:
             self.cam_switch = False
             if self.printer_tab_shown():

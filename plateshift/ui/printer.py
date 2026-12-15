@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -309,9 +310,89 @@ class Printer:
         if kind == camera.WEBRTC and self.cam_closed_by_user == (target.key, host):
             return
 
-        self.background(lambda: camera.online(kind, host),
-                        done=lambda up: self.camera_available(
-                            want if up and want == self.camera_wanted() else None))
+        def answered(up):
+            if want != self.camera_wanted():
+                return   # another printer or address since
+            if up:
+                self.heard[(target.key, host)] = time.time()
+                self.camera_available(want)
+            else:
+                self.printer_silent(want)
+        self.background(lambda: camera.online(kind, host), done=answered)
+
+    def printer_silent(self, want):
+        """an address is saved but the printer doesn't answer: the tab stays and says why"""
+        target, _kind, host = want
+        self.cam_want = None
+        self.camera_show(None)
+        self.screen_stop()
+        self.cam_panel.pack_forget()
+        self.describe_silence(target, host)
+        if not self.silent_panel.winfo_manager():
+            self.silent_panel.pack(side="left", anchor="n", fill="x", expand=True)
+        if not self.printer_tab_shown():
+            self.tabs.add(self.printer_page)
+
+    def describe_silence(self, target, host: str):
+        self.silent_title.configure(text=f"{camera.name(target)} isn't answering")
+        heard = self.heard.get((target.key, host))
+        if heard is None:
+            last = "It hasn't answered since PlateShift opened."
+        else:
+            when = time.localtime(heard)
+            same_day = time.localtime()[:3] == when[:3]
+            last = "Last answer: " + (time.strftime("today %H:%M", when) if same_day
+                                      else time.strftime("%d %b %H:%M", when)) + "."
+        self.silent_text.configure(text=f"PlateShift asked {host} every 15 s and heard nothing back. {last}")
+
+    def check_printer_again(self):
+        self.cam_current = None
+        self.camera_tick()
+
+    def edit_printer(self, target):
+        """where the printer is on the network, and (Flashforge) what it needs to let PlateShift in"""
+        old = getattr(self, "printer_dialog", None)
+        if old is not None and old.winfo_exists():
+            old.destroy()
+        entry = dict((self.settings.get("printer_hosts") or {}).get(target.key) or {})
+        win = self.printer_dialog = self.popup()
+        win.title(f"{target.label}: network")
+        win.transient(self.root)
+        box = ttk.Frame(win, padding=14)
+        box.pack(fill="both", expand=True)
+        fields = [("host", "Address (IP or name)")]
+        if sendprint.kind_for(target.vendor, target.key) == "flashforge":
+            fields += [("serial", "Serial number"), ("check_code", "Check code")]
+        win.vars = {}
+        for row, (key, label) in enumerate(fields):
+            ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", pady=3)
+            var = win.vars[key] = tk.StringVar(value=entry.get(key, ""))
+            ttk.Entry(box, textvariable=var, width=28).grid(row=row, column=1, sticky="w", padx=(10, 0), pady=3)
+
+        def save():
+            for key, var in win.vars.items():
+                value = var.get().strip()
+                if value:
+                    entry[key] = value
+                else:
+                    entry.pop(key, None)
+            hosts = self.settings.setdefault("printer_hosts", {})
+            if entry.get("host"):
+                hosts[target.key] = entry
+            else:
+                hosts.pop(target.key, None)
+            save_settings(self.settings)
+            win.destroy()
+            if entry.get("host") and self.silent_panel.winfo_manager():
+                self.describe_silence(target, entry["host"])
+            self.check_printer_again()
+        win.save = save
+        buttons = ttk.Frame(box, padding=(0, 10, 0, 0))
+        buttons.grid(row=len(fields), column=0, columnspan=2, sticky="e")
+        self.primary_button(buttons, "Save", save).pack(side="right")
+        ttk.Button(buttons, text="Cancel", command=win.destroy).pack(side="right", padx=(0, 6))
+        win.bind("<Return>", lambda e: save())
+        win.bind("<Escape>", lambda e: win.destroy())
 
     # --- the printer's screen -----------------------------------------------
 
