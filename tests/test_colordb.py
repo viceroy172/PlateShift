@@ -107,6 +107,15 @@ class FindTests(unittest.TestCase):
 class PackagingTests(unittest.TestCase):
     ROOT = Path(__file__).resolve().parents[1]
 
+    def test_every_package_is_installed(self):
+        # pyproject lists packages by name: a new one left off is missing from a pip install
+        import re
+        listed = re.search(r'^packages = \[(.*)\]$', (self.ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M)
+        names = {n.strip().strip('"') for n in listed.group(1).split(",")}
+        found = {".".join(p.parent.relative_to(self.ROOT).parts)
+                 for p in (self.ROOT / "plateshift").rglob("__init__.py")}
+        self.assertEqual(names, found)
+
     def test_the_databases_go_into_every_build(self):
         # a build without them can't make a colour print
         text = (self.ROOT / "pyproject.toml").read_text(encoding="utf-8")

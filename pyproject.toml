@@ -18,7 +18,7 @@ plateshift = "plateshift.__main__:main"
 plateshift-gui = "plateshift.gui:main"
 
 [tool.setuptools]
-packages = ["plateshift", "plateshift.convert"]
+packages = ["plateshift", "plateshift.convert", "plateshift.ui"]
 
 [tool.setuptools.package-data]
 plateshift = ["data/colordbs/*/*/*.json", "data/colordbs/LICENSE", "data/colordbs/NOTICE"]

@@ -107,10 +107,15 @@ class MainTests(unittest.TestCase):
         def window():
             self.windows.append(1)
             raise RuntimeError("no window in a test")
-        with mock.patch.object(self.gui, "_settings_file", lambda: self.tmp / "settings.json"), \
-                mock.patch.object(self.gui, "make_dpi_aware", lambda: None), \
-                mock.patch.object(self.gui.tk, "Tk", window):
-            return self.gui.main(files)
+        from test_gui import swap_gui
+        restore = [swap_gui("_settings_file", lambda: self.tmp / "settings.json"),
+                   swap_gui("make_dpi_aware", lambda: None)]
+        try:
+            with mock.patch.object(self.gui.tk, "Tk", window):
+                return self.gui.main(files)
+        finally:
+            for undo in restore:
+                undo()
 
     def test_a_second_start_hands_over_and_opens_no_window(self):
         import threading

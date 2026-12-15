@@ -37,6 +37,24 @@ CREALITY = Target("cfs", "Slots", "Testvendor", MACHINE, "0.20mm Standard @T", 4
                   slicers=("Creality Print", "OrcaSlicer"), slot="Slot")
 
 
+def swap_gui(name: str, value):
+    """value in place of name wherever the window looks it up: plateshift.gui and each
+    plateshift.ui module that has it. returns what puts them all back"""
+    import plateshift.gui  # noqa: F401  (loads the ui modules)
+    modules = [m for n, m in list(sys.modules.items())
+               if n == "plateshift.gui" or n == "plateshift.ui" or n.startswith("plateshift.ui.")]
+    saved = [(m, vars(m)[name]) for m in modules if name in vars(m)]
+    if not saved:
+        raise AttributeError(f"the window has no {name}")
+    for m, _ in saved:
+        setattr(m, name, value)
+
+    def restore():
+        for m, old in saved:
+            setattr(m, name, old)
+    return restore
+
+
 def made(output: Path, target, **kw):
     """a copy as a run leaves it, for the results and send windows"""
     from plateshift.pipeline import FileResult
@@ -55,7 +73,6 @@ class WindowTests(unittest.TestCase):
             '{"name": "0.20mm Mine @T", "inherits": "0.20mm Standard @T", "wall_loops": "5"}', encoding="utf-8")
         lib = self.lib = ProfileLibrary(make_profiles(self.tmp / "profiles"), "Testvendor",
                                         [("OrcaSlicer", user.parent)])
-        self.saved = (gui.TARGETS, gui._settings_file, gui.find_slicers)
         # the window sweeps old scratch folders as it opens: not this computer's, in a test
         real_sweep = gui.scratch.sweep
         gui.scratch.sweep = lambda *a, **k: 0
@@ -66,9 +83,9 @@ class WindowTests(unittest.TestCase):
         gui.updates.latest = lambda *a, **k: self.asked_for_updates.append(1) or self.latest_release
         self.latest_release = None
         self.addCleanup(setattr, gui.updates, "latest", real_latest)
-        gui.TARGETS = [FOUR, ONE, CREALITY]
-        gui._settings_file = lambda: self.tmp / "settings.json"
-        gui.find_slicers = lambda: []
+        self.addCleanup(swap_gui("TARGETS", [FOUR, ONE, CREALITY]))
+        self.addCleanup(swap_gui("_settings_file", lambda: self.tmp / "settings.json"))
+        self.addCleanup(swap_gui("find_slicers", lambda: []))
         (self.tmp / "settings.json").write_text(json.dumps({"printer": ONE.label, "test_slice": False}))
         self.root = tk.Tk()
         self.root.bell = lambda: None
@@ -82,7 +99,6 @@ class WindowTests(unittest.TestCase):
             self.root.after_cancel(pending)
         self.root.destroy()
         shutil.rmtree(self.tmp, ignore_errors=True)
-        self.gui.TARGETS, self.gui._settings_file, self.gui.find_slicers = self.saved
 
     def wait(self, condition, timeout=20.0):
         end = time.time() + timeout
@@ -307,8 +323,9 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: not app.busy and app.last_output is not None)
         self.assertEqual(app.last_run, [src, app.last_output])
         opened, revealed = [], []
-        saved = (self.gui.webbrowser.open, self.gui.reveal, self.gui.messagebox.askokcancel)
-        self.gui.webbrowser.open, self.gui.reveal = opened.append, revealed.append
+        saved = (self.gui.webbrowser.open, self.gui.messagebox.askokcancel)
+        self.gui.webbrowser.open = opened.append
+        self.addCleanup(swap_gui("reveal", revealed.append))
         self.gui.messagebox.askokcancel = lambda *a, **k: False
         try:
             app.report_problem()          # said no: nothing made
@@ -326,7 +343,7 @@ class WindowTests(unittest.TestCase):
                 self.gui.messagebox.askyesno = real_yesno
             self.assertEqual((len(asked), len(revealed), len(opened)), (1, 1, 1))
         finally:
-            self.gui.webbrowser.open, self.gui.reveal, self.gui.messagebox.askokcancel = saved
+            self.gui.webbrowser.open, self.gui.messagebox.askokcancel = saved
         self.assertEqual(len(revealed), 1)
         with zipfile.ZipFile(revealed[0]) as z:
             self.assertIn("files/six.3mf", z.namelist())
@@ -377,7 +394,7 @@ class WindowTests(unittest.TestCase):
     def test_brand_then_model(self):
         gui = self.gui
         other = Target("other", "Otherbrand Speedy", "Otherbrand", MACHINE, "0.20mm Standard @T", 1, "Speedy")
-        gui.TARGETS = [FOUR, ONE, other]
+        self.addCleanup(swap_gui("TARGETS", [FOUR, ONE, other]))
         app = self.app
         app.targets = list(gui.TARGETS)
         app.show_printer()
@@ -816,16 +833,31 @@ class WindowTests(unittest.TestCase):
         import ast
 
         from plateshift import gui
-        source = Path(gui.__file__).read_text(encoding="utf-8")
-        starts = []
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
-                    and node.func.attr == "Thread":
-                starts.append(node.lineno)
-        background = next(n for n in ast.walk(ast.parse(source))
-                          if isinstance(n, ast.FunctionDef) and n.name == "background")
-        outside = [line for line in starts if not background.lineno <= line <= background.end_lineno]
-        self.assertEqual(outside, [], f"threads started outside App.background at lines {outside}")
+        folder = Path(gui.__file__).parent
+        outside = []
+        for path in [folder / "gui.py", *sorted((folder / "ui").glob("*.py"))]:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            background = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "background"]
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                        and node.func.attr == "Thread" \
+                        and not any(b.lineno <= node.lineno <= b.end_lineno for b in background):
+                    outside.append(f"{path.name}:{node.lineno}")
+        self.assertEqual(outside, [], f"threads started outside App.background: {outside}")
+
+    def test_the_window_is_split_by_what_it_does(self):
+        # plateshift.gui is the way in; the window itself is the plateshift.ui package
+        from plateshift import gui
+        from plateshift.ui import app, colours, common, options, printer
+        self.assertIs(gui.App, app.App)
+        self.assertIs(gui.main, app.main)
+        self.assertIs(gui.load_settings, common.load_settings)
+        for mixin in (colours.Colours, options.Options, printer.Printer):
+            self.assertTrue(issubclass(app.App, mixin))
+        self.assertLess(len(Path(gui.__file__).read_text(encoding="utf-8").splitlines()), 60)
+        for module in (app, colours, common, options, printer):
+            self.assertLess(len(Path(module.__file__).read_text(encoding="utf-8").splitlines()), 1200,
+                            module.__name__)
 
     def test_a_new_file_shows_on_the_convert_tab(self):
         # converting opens the log; a file dropped, opened with PlateShift or just downloaded
@@ -887,13 +919,14 @@ class WindowTests(unittest.TestCase):
             g.write_text("G28\n; filament_colour = #FF0000\n; filament_type = PLA\n")
             return SliceResult(True, 1, 600, 50.0, gcode=[g], grams_each=[50.0])
         slicing = self.gui.pipeline.testslice
-        saved = (self.gui.test_slice, slicing.run, self.gui.sendprint.send)
-        self.gui.test_slice = slicing.run = test_slice
+        saved = (slicing.run, self.gui.sendprint.send)
+        self.addCleanup(swap_gui("test_slice", test_slice))
+        slicing.run = test_slice
         self.gui.sendprint.send = lambda conn, path, start, colours, materials: (
             sent.append(path.name) or sendprint.Sent(conn.host, path.name, start))
 
         def restore():
-            self.gui.test_slice, slicing.run, self.gui.sendprint.send = saved
+            slicing.run, self.gui.sendprint.send = saved
         self.addCleanup(restore)
         app.tester = type("Fake", (), {"label": "Fake slicer"})()
         app.slicer_for_testing = lambda target: app.tester
@@ -938,9 +971,7 @@ class WindowTests(unittest.TestCase):
         # on a 150% screen windows draws plateshift at the real dpi instead of stretching it,
         # so what's sized in pixels grows with the text
         gui = self.gui
-        real = gui.screen_scale
-        gui.screen_scale = lambda root: 1.5
-        self.addCleanup(setattr, gui, "screen_scale", real)
+        self.addCleanup(swap_gui("screen_scale", lambda root: 1.5))
         self.app.clear_scratch()
         self.root.destroy()
         self.root = tk.Tk()
@@ -1384,13 +1415,13 @@ class WindowTests(unittest.TestCase):
             g = Path(keep) / "plate_1.gcode"
             g.write_text("G28\n; filament_colour = #FF0000\n; filament_type = PLA\n")
             return SliceResult(True, 1, 600, 50.0, gcode=[g])
-        saved = (self.gui.test_slice, app.slicer_for_testing, self.gui.sendprint.send)
-        self.gui.test_slice = test_slice
+        saved = (app.slicer_for_testing, self.gui.sendprint.send)
+        self.addCleanup(swap_gui("test_slice", test_slice))
         app.slicer_for_testing = lambda t: type("S", (), {"label": "OrcaSlicer"})()
         self.gui.sendprint.send = lambda conn, path, start, colours, materials: sendprint.Sent(conn.host, path.name, start)
 
         def restore():
-            self.gui.test_slice, app.slicer_for_testing, self.gui.sendprint.send = saved
+            app.slicer_for_testing, self.gui.sendprint.send = saved
         self.addCleanup(restore)
         app.settings["printer_hosts"] = {"k1": {"host": "192.168.1.50"}}
         item = made(self.tmp / "Robot - K1.3mf", target, gcode=[self.tmp / "gone" / "plate_1.gcode"])
@@ -1579,13 +1610,12 @@ class WindowTests(unittest.TestCase):
     def test_an_unexpected_error_never_leaves_the_window_busy(self):
         app = self.app
         app.printer.set(FOUR.label)
-        real = self.gui.analyse
-        self.gui.analyse = lambda *a: (_ for _ in ()).throw(RuntimeError("boom"))
+        restore = swap_gui("analyse", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
         try:
             app.handle_files([self.six_colours()])
             self.wait(lambda: not app.busy)
         finally:
-            self.gui.analyse = real
+            restore()
         self.assertIn("unexpected problem (RuntimeError: boom)", self.log())
 
         # in a batch, one file failing oddly doesn't stop the next
@@ -1650,9 +1680,7 @@ class SettingsFileTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.file = self.tmp / "PlateShift" / "settings.json"
-        real = gui._settings_file
-        gui._settings_file = lambda: self.file
-        self.addCleanup(setattr, gui, "_settings_file", real)
+        self.addCleanup(swap_gui("_settings_file", lambda: self.file))
 
     def files(self) -> list[str]:
         return sorted(p.name for p in self.file.parent.iterdir())
@@ -1719,8 +1747,8 @@ class ScreenScaleTests(unittest.TestCase):
             self.assertFalse(gui.make_dpi_aware())   # macos and linux scale tk themselves
         # before any window: windows only takes it before the first one
         order = []
-        with mock.patch.object(gui, "make_dpi_aware", lambda: order.append("told")), \
-                mock.patch.object(gui.tk, "Tk", lambda: order.append("window") or (_ for _ in ()).throw(
+        self.addCleanup(swap_gui("make_dpi_aware", lambda: order.append("told")))
+        with mock.patch.object(gui.tk, "Tk", lambda: order.append("window") or (_ for _ in ()).throw(
                     RuntimeError("no window in a test"))):
             with self.assertRaises(RuntimeError):
                 gui.main([])
