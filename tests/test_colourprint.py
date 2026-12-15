@@ -76,6 +76,85 @@ class SurfaceTests(unittest.TestCase):
         self.assertAlmostEqual(volume(verts, tris), 18)
 
 
+    def test_same_surface_as_checking_every_cube(self):
+        # quicker than looking at every place in the box around the cubes, but the same faces:
+        # random stacks like a picture's, against that slow way
+        import random
+        rng = random.Random(7)
+        for _ in range(20):
+            cells = {(x, y, z) for x in range(rng.randint(1, 9)) for y in range(rng.randint(1, 9))
+                     for z in range(rng.randint(1, 5)) if rng.random() < 0.6}
+            self.assertEqual(colourprint.surface(cells), every_cube_surface(cells))
+
+    def test_only_the_cubes_are_looked_at(self):
+        # time goes on the cubes there are, not the box around them: two cubes far apart are
+        # as quick as two side by side (looking at every place between them took minutes)
+        import time
+        start = time.perf_counter()
+        verts, tris = colourprint.surface({(0, 0, 0), (3000, 3000, 0)})
+        self.assertLess(time.perf_counter() - start, 0.5)
+        self.assertEqual(len(tris), 24)
+        self.assertAlmostEqual(volume(verts, tris), 2)
+
+
+def every_cube_surface(cells):
+    """the surface the slow, sure way: every place in the box around the cubes, every direction"""
+    if not cells:
+        return [], []
+    dims = [max(c[i] for c in cells) + 1 for i in range(3)]
+    vertices, index, triangles = [], {}, []
+
+    def vertex(p):
+        p = tuple(p)
+        if p not in index:
+            index[p] = len(vertices)
+            vertices.append(p)
+        return index[p]
+    for d in range(3):
+        u, v = (d + 1) % 3, (d + 2) % 3
+        size_u, size_v = dims[u], dims[v]
+        for layer in range(dims[d] + 1):
+            mask = [0] * (size_u * size_v)
+            point = [0, 0, 0]
+            for j in range(size_v):
+                point[v] = j
+                for i in range(size_u):
+                    point[u] = i
+                    point[d] = layer - 1
+                    below = layer > 0 and tuple(point) in cells
+                    point[d] = layer
+                    above = layer < dims[d] and tuple(point) in cells
+                    if below != above:
+                        mask[j * size_u + i] = 1 if below else -1
+            for j in range(size_v):
+                i = 0
+                while i < size_u:
+                    sign = mask[j * size_u + i]
+                    if not sign:
+                        i += 1
+                        continue
+                    w = 1
+                    while i + w < size_u and mask[j * size_u + i + w] == sign:
+                        w += 1
+                    h = 1
+                    while j + h < size_v and all(mask[(j + h) * size_u + i + k] == sign for k in range(w)):
+                        h += 1
+                    for jj in range(j, j + h):
+                        for k in range(i, i + w):
+                            mask[jj * size_u + k] = 0
+                    corner = [0, 0, 0]
+                    corner[d], corner[u], corner[v] = layer, i, j
+                    du, dv = [0, 0, 0], [0, 0, 0]
+                    du[u], dv[v] = w, h
+                    a = vertex(corner)
+                    b = vertex([corner[n] + du[n] for n in range(3)])
+                    c = vertex([corner[n] + du[n] + dv[n] for n in range(3)])
+                    e = vertex([corner[n] + dv[n] for n in range(3)])
+                    triangles += [(a, b, c), (a, c, e)] if sign > 0 else [(a, c, b), (a, e, c)]
+                    i += w
+    return vertices, triangles
+
+
 class BuildTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

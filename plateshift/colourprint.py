@@ -64,7 +64,6 @@ def surface(cells: set[tuple[int, int, int]]) -> tuple[list[tuple[int, int, int]
     Adapted from ChromaPrint3D (Apache-2.0), core/src/geo/geo.cpp (Mesh::Build)"""
     if not cells:
         return [], []
-    dims = [max(c[i] for c in cells) + 1 for i in range(3)]
     vertices: list[tuple[int, int, int]] = []
     index: dict[tuple[int, int, int], int] = {}
     triangles: list[tuple[int, int, int]] = []
@@ -76,55 +75,52 @@ def surface(cells: set[tuple[int, int, int]]) -> tuple[list[tuple[int, int, int]
             vertices.append(p)
         return index[p]
 
+    # the faces between a cube and an empty place: only the cubes are looked at, not every
+    # place in the box around them. planes[d][layer] = {(j, i): +1 facing +d, or -1}
+    planes: list[dict[int, dict[tuple[int, int], int]]] = [{}, {}, {}]
+    for cell in cells:
+        x, y, z = cell
+        for d, (up, down) in enumerate((((x + 1, y, z), (x - 1, y, z)), ((x, y + 1, z), (x, y - 1, z)),
+                                        ((x, y, z + 1), (x, y, z - 1)))):
+            u, v = (d + 1) % 3, (d + 2) % 3
+            spot = (cell[v], cell[u])
+            if up not in cells:
+                planes[d].setdefault(cell[d] + 1, {})[spot] = 1
+            if down not in cells:
+                planes[d].setdefault(cell[d], {})[spot] = -1
     for d in range(3):
         u, v = (d + 1) % 3, (d + 2) % 3
-        size_u, size_v = dims[u], dims[v]
-        for layer in range(dims[d] + 1):
-            # +1: a face here looks towards +d (the cube below is filled, the one above isn't)
-            mask = [0] * (size_u * size_v)
-            point = [0, 0, 0]
-            for j in range(size_v):
-                point[v] = j
-                for i in range(size_u):
-                    point[u] = i
-                    point[d] = layer - 1
-                    below = layer > 0 and tuple(point) in cells
-                    point[d] = layer
-                    above = layer < dims[d] and tuple(point) in cells
-                    if below != above:
-                        mask[j * size_u + i] = 1 if below else -1
-            for j in range(size_v):
-                i = 0
-                while i < size_u:
-                    sign = mask[j * size_u + i]
-                    if not sign:
-                        i += 1
-                        continue
-                    w = 1
-                    while i + w < size_u and mask[j * size_u + i + w] == sign:
-                        w += 1
-                    h = 1
-                    while j + h < size_v and all(mask[(j + h) * size_u + i + k] == sign for k in range(w)):
-                        h += 1
-                    for jj in range(j, j + h):
-                        for k in range(i, i + w):
-                            mask[jj * size_u + k] = 0
-                    corner = [0, 0, 0]
-                    corner[d], corner[u], corner[v] = layer, i, j
-                    du = [0, 0, 0]
-                    du[u] = w
-                    dv = [0, 0, 0]
-                    dv[v] = h
-                    a = vertex(corner)
-                    b = vertex([corner[n] + du[n] for n in range(3)])
-                    c = vertex([corner[n] + du[n] + dv[n] for n in range(3)])
-                    e = vertex([corner[n] + dv[n] for n in range(3)])
-                    # u x v points along +d
-                    if sign > 0:
-                        triangles += [(a, b, c), (a, c, e)]
-                    else:
-                        triangles += [(a, c, b), (a, e, c)]
-                    i += w
+        for layer in sorted(planes[d]):
+            mask = planes[d][layer]
+            # rectangles, row by row (j), left to right (i): as if scanning the whole plane
+            for j, i in sorted(mask):
+                sign = mask.get((j, i))
+                if not sign:
+                    continue
+                w = 1
+                while mask.get((j, i + w)) == sign:
+                    w += 1
+                h = 1
+                while all(mask.get((j + h, i + k)) == sign for k in range(w)):
+                    h += 1
+                for jj in range(j, j + h):
+                    for k in range(i, i + w):
+                        del mask[(jj, k)]
+                corner = [0, 0, 0]
+                corner[d], corner[u], corner[v] = layer, i, j
+                du = [0, 0, 0]
+                du[u] = w
+                dv = [0, 0, 0]
+                dv[v] = h
+                a = vertex(corner)
+                b = vertex([corner[n] + du[n] for n in range(3)])
+                c = vertex([corner[n] + du[n] + dv[n] for n in range(3)])
+                e = vertex([corner[n] + dv[n] for n in range(3)])
+                # u x v points along +d
+                if sign > 0:
+                    triangles += [(a, b, c), (a, c, e)]
+                else:
+                    triangles += [(a, c, b), (a, e, c)]
     return vertices, triangles
 
 
