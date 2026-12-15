@@ -4,11 +4,12 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import sys
+import tempfile
 from pathlib import Path
 
-from . import REPO_URL, __version__, changes, inputs, pipeline
+from . import REPO_URL, __version__, changes, colordb, colourmatch, colourprint, inputs, pipeline
 from .convert import (SPLIT, ConversionError, ConvertOptions, analyse, parse_plates, plate_names, process_choices,
-                      swap_layout, unique_output)
+                      default_output, swap_layout, unique_output)
 from .price import cost_lines, parse_price, regional_currency
 from .printers import BY_KEY, TARGETS
 from .profiles import ProfileLibrary, locate, user_preset_dirs
@@ -108,6 +109,28 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("file", type=Path)
     ins.add_argument("-p", "--printer", default="c5p", choices=sorted(BY_KEY))
     ins.add_argument("--profiles", type=Path)
+
+    col = sub.add_parser("colourprint", help="turn a picture into a flat colour print made of thin layers "
+                                             "of 4 filaments (CMYW or RYBW)")
+    col.add_argument("image", type=Path, help="the picture: a PNG (see-through parts are left out) or GIF")
+    col.add_argument("--db", default="cmyw", metavar="cmyw|rybw|FILE.json",
+                     help="the 4 filaments: cmyw (cyan, magenta, yellow, white), rybw (red, yellow, blue, "
+                          "white) or a ChromaPrint3D colour database of your own (default: cmyw)")
+    col.add_argument("--brand", default="BambuLab",
+                     help="the filament brand the colours were measured with (default: BambuLab)")
+    col.add_argument("--material", default="PLA", help="PLA or PETG (default: PLA)")
+    col.add_argument("--width-mm", type=float, default=100, help="how wide to print it (default: 100)")
+    col.add_argument("--pixel-mm", type=float,
+                     help="pixel size (default: the database's line width, 0.42 mm)")
+    col.add_argument("--dither", action="store_true",
+                     help="mix neighbouring colours for smoother shades (best for photos)")
+    col.add_argument("-p", "--printer", default="c5p", choices=sorted(BY_KEY),
+                     help="target printer (default: c5p)")
+    col.add_argument("-o", "--output", type=Path, help="output file (default: beside the picture)")
+    col.add_argument("--overwrite", action="store_true", help="replace an existing output file")
+    col.add_argument("-t", "--test-slice", action="store_true", help="slice the result to check it works")
+    col.add_argument("--profiles", type=Path, help="folder holding <Vendor>/machine, process, filament")
+    col.set_defaults(changes=False, currency=None)
 
     sub.add_parser("printers", help="list target printers")
     fil = sub.add_parser("filaments", help="list filament presets for a printer")
@@ -265,6 +288,36 @@ def _convert(args, target, lib) -> int:
     return 1 if failures else 0
 
 
+def _colourprint(args, target, lib) -> int:
+    try:
+        db = colordb.load(colordb.find(args.db, args.brand, args.material))
+        colourprint.check_printer(target, db)
+        pixel = args.pixel_mm or db.line_width
+        picture = colourmatch.load_for_print(args.image, args.width_mm, pixel)
+    except (colordb.ColorDBError, colourprint.ColourPrintError, colourmatch.ImageError, ValueError) as exc:
+        _err(exc)
+        return 2
+    tester = test_slicer({s.label: s for s in find_slicers()}, target) if args.test_slice else None
+    if args.test_slice and not tester:
+        _err(f"No slicer that can test slice for the {target.label} was found; leave out --test-slice.")
+        return 2
+    print(f"{args.image.name}: {picture.width} x {picture.height} pixels of {pixel:g} mm, "
+          f"{db.name} ({'dithered' if args.dither else 'nearest colour'})")
+    recipes = colourmatch.match(picture, db, dither=args.dither)
+    word = target.slot_word.lower()
+    for n, channel in enumerate(db.channels, start=1):
+        print(f"  {word} {n}: {channel.colour} {channel.material}".rstrip())
+    named = args.image.with_name(f"{args.image.stem} - colour print.3mf")
+    output = args.output or default_output(named, target)
+    output = output if args.overwrite else unique_output(output)
+    with tempfile.TemporaryDirectory(prefix="plateshift-colour-") as tmp:
+        source = colourprint.build(recipes, db, Path(tmp) / named.name, pixel, name=args.image.stem)
+        job = pipeline.Job(target, lib, ConvertOptions(), outputs={source: output}, overwrite=True,
+                           tester=tester)
+        results = pipeline.run_file(source, job, _Printed(args))
+    return 0 if all(r.ok for r in results) else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "printers":
@@ -281,4 +334,6 @@ def main(argv: list[str] | None = None) -> int:
         return _processes(target, lib)
     if args.command == "inspect":
         return _inspect(args.file, target, lib)
+    if args.command == "colourprint":
+        return _colourprint(args, target, lib)
     return _convert(args, target, lib)

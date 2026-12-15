@@ -1,0 +1,11 @@
+ChromaPrint3D colour databases
+Copyright (c) neroued and ChromaPrint3D contributors
+https://github.com/neroued/ChromaPrint3D (taken from commit b933179, 2026-10-11)
+
+The .json files in this folder are ChromaPrint3D's colour databases (data/dbs),
+included unchanged under the Apache License 2.0 (LICENSE, beside this file).
+
+PlateShift's colour matching, dithering and mesh building follow ChromaPrint3D's
+method and are written afresh in Python; the closest translations are marked
+"Adapted from ChromaPrint3D (Apache-2.0)" in plateshift/colour.py, colordb.py,
+colourmatch.py and colourprint.py.

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Writes plateshift/licence_texts.py: the licences of PlateShift and of what the
-built app carries (Python, Tcl/Tk, PyInstaller's launcher), for the Licences window.
+built app carries (Python, Tcl/Tk, PyInstaller's launcher, ChromaPrint3D's colour
+databases), for the Licences window.
 
 Run with the Python the exe is built with, from the project folder:
     .venv\\Scripts\\python.exe tools\\make_licences.py
@@ -53,6 +54,11 @@ def main() -> int:
         ("Tcl/Tk", "Tcl/Tk licence (BSD style), for the window toolkit", _read(_tk_licence())),
         ("PyInstaller", "GNU GPL v2 with an exception for the launcher in the Windows and Mac apps",
          _pyinstaller_licence()),
+        ("ChromaPrint3D colour databases",
+         ("Apache License 2.0, (c) neroued: the colour databases for colour prints, "
+          "and the method PlateShift's colour matching follows"),
+         _read(ROOT / "plateshift" / "data" / "colordbs" / "NOTICE") + "\n"
+         + _read(ROOT / "plateshift" / "data" / "colordbs" / "LICENSE")),
     ]
     out = ['# SPDX-License-Identifier: AGPL-3.0-or-later',
            '"""Licence texts for the Licences window, made by tools/make_licences.py. Don\'t edit by hand."""',

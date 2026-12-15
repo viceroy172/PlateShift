@@ -24,7 +24,7 @@ jobs:
         run: |
           python -c "import tkinter; print('tk', tkinter.TkVersion)"
           python -m pip install --quiet pyinstaller
-          python -m PyInstaller --noconfirm --windowed --name PlateShift --paths . packaging/plateshift_app.py
+          python -m PyInstaller --noconfirm --windowed --name PlateShift --paths . --add-data plateshift/data:plateshift/data packaging/plateshift_app.py
       - name: make the AppImage
         run: |
           set -e

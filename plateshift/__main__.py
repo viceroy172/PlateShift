@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import sys
 
-COMMANDS = {"convert", "inspect", "printers", "filaments", "processes", "-h", "--help", "--version"}
+COMMANDS = {"convert", "colourprint", "inspect", "printers", "filaments", "processes", "-h", "--help", "--version"}
 
 
 def main() -> int:

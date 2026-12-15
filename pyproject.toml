@@ -20,5 +20,8 @@ plateshift-gui = "plateshift.gui:main"
 [tool.setuptools]
 packages = ["plateshift"]
 
+[tool.setuptools.package-data]
+plateshift = ["data/colordbs/*/*/*.json", "data/colordbs/LICENSE", "data/colordbs/NOTICE"]
+
 [tool.setuptools.dynamic]
 version = { attr = "plateshift.__version__" }

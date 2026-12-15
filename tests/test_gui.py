@@ -205,7 +205,12 @@ class WindowTests(unittest.TestCase):
     def test_licences_window(self):
         from plateshift import REPO_URL
         from plateshift.licence_texts import LICENCES
-        self.assertEqual([n for n, _, _ in LICENCES], ["PlateShift", "Python", "Tcl/Tk", "PyInstaller"])
+        self.assertEqual([n for n, _, _ in LICENCES],
+                         ["PlateShift", "Python", "Tcl/Tk", "PyInstaller", "ChromaPrint3D colour databases"])
+        chroma = LICENCES[-1]
+        self.assertIn("Apache", chroma[1])
+        self.assertIn("neroued", chroma[2])
+        self.assertIn("Apache License", chroma[2])
         self.app.about()
         buttons = []
 

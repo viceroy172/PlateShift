@@ -80,7 +80,7 @@ jobs:
       - name: build PlateShift.app
         run: |
           python -m pip install --quiet pyinstaller
-          python -m PyInstaller --noconfirm --windowed --name PlateShift --paths . \
+          python -m PyInstaller --noconfirm --windowed --name PlateShift --paths . --add-data plateshift/data:plateshift/data \
             --target-arch universal2 \
             --icon packaging/icon.icns \
             --osx-bundle-identifier io.github.viceroy172.plateshift packaging/plateshift_app.py

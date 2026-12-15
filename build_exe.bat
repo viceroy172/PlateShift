@@ -3,4 +3,4 @@ rem builds dist\PlateShift.exe (needs: py -m venv .venv && .venv\Scripts\pip ins
 cd /d "%~dp0"
 .venv\Scripts\python.exe packaging\version_info.py build\version_info.txt
 .venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name PlateShift --icon "%~dp0packaging\icon.ico" ^
-  --version-file "%~dp0build\version_info.txt" --paths . --workpath build --distpath dist --specpath build packaging\plateshift_app.py
+  --version-file "%~dp0build\version_info.txt" --paths . --add-data "%~dp0plateshift\data;plateshift\data" --workpath build --distpath dist --specpath build packaging\plateshift_app.py
