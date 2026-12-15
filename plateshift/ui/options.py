@@ -660,6 +660,7 @@ class Options:
         self.update_tester()
         self.update_processes()
         self.check_profiles()
+        self.update_last_card()
         # a panel built for the old printer has the wrong toolheads and presets
         if getattr(self, "plan", None) is not None and not self.busy:
             source = self.plan_source

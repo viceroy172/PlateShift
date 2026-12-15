@@ -41,6 +41,8 @@ from .common import (
     BRAND_DARK,
     BRAND_MUTED,
     BRAND_TEXT,
+    CARD_BACK,
+    CARD_EDGE,
     DONT_OPEN,
     DROP_BACK,
     DROP_EDGE,
@@ -222,6 +224,25 @@ class App(Colours, Options, Printer):
         self.button.pack()
         self.drop_inside = self.drop_zone.create_window(0, 0, window=inside)
         self.drop_zone.bind("<Configure>", self.draw_drop_zone)
+        # the last run, to make again: for another printer or print profile, or just the failed ones
+        self.last_files: list[Path] = []
+        card = self.last_card = tk.Frame(page, bg=CARD_BACK, highlightbackground=CARD_EDGE, highlightthickness=1,
+                                         padx=self.px(14), pady=self.px(10))
+        self.last_text = tk.Label(card, bg=CARD_BACK, anchor="w", justify="left", font=ui_font(10, "bold"))
+        self.last_text.pack(fill="x")
+        self.last_why = tk.Label(card, bg=CARD_BACK, fg="#333333", anchor="w", justify="left", font=ui_font(9),
+                                 wraplength=self.px(640))
+        self.last_why.pack(fill="x", pady=(self.px(4), self.px(8)))
+        row = tk.Frame(card, bg=CARD_BACK)
+        row.pack(fill="x")
+        self.again_button = self.primary_button(row, "Convert again", self.convert_again)
+        self.again_button.pack(side="left")
+        self.failed_button = ttk.Button(row, command=self.convert_failed)
+        see = tk.Label(row, text="See the results", bg=CARD_BACK, fg=PRIMARY, cursor="hand2",
+                       font=ui_font(9, "underline"))
+        see.pack(side="right")
+        see.bind("<Button-1>", lambda e: self.show_results(*self.last_headline))
+
         # files dropped together convert straight away, so their test slice is chosen here
         self.batch_row = ttk.Frame(page, padding=(12, 6, 12, 4))
         self.batch_checker = ttk.Checkbutton(self.batch_row, variable=self.check)
@@ -457,10 +478,14 @@ class App(Colours, Options, Printer):
         """the empty tab's drop zone, or a file's colour panel with its Convert row"""
         if show:
             self.actions.pack_forget()
+            if self.last_files:
+                self.last_card.pack(fill="x", padx=self.px(12), pady=(self.px(8), 0),
+                                    before=self.plan_frame if self.plan_frame.winfo_manager() else None)
             self.drop_zone.pack(fill="both", expand=True, padx=self.px(12), pady=(self.px(8), 0),
                                 before=self.plan_frame if self.plan_frame.winfo_manager() else None)
             self.batch_row.pack(fill="x", after=self.drop_zone)
         else:
+            self.last_card.pack_forget()
             self.drop_zone.pack_forget()
             self.batch_row.pack_forget()
 
@@ -688,6 +713,7 @@ class App(Colours, Options, Printer):
         tester = self.tester if testing else None
         sheets, currency = self.settings.get("load_sheet", True), self.currency_symbol()
         self.run_files = list(files)
+        self.run_target = target
         self.set_busy(True)
         self.show_tab("log")   # watch it convert
         self.show.pack_forget()
@@ -766,9 +792,66 @@ class App(Colours, Options, Printer):
             elif slicer:
                 text += f". Use Open to load {self.last_output.name}"
         self.status.configure(text=text, fg=colour, font=ui_font(10, "bold"))
+        self.remember_run(results, text, ok)
         self.write(text.lstrip("✓✗ ").join(("── ", " ──")) + "\n", "done" if ok else "fail")
         self.root.bell()
         self.show_results(text, ok)
+
+    def remember_run(self, results: list, headline: str, ok: bool):
+        """the last run, for its card on the Convert tab"""
+        self.last_files = list(getattr(self, "run_files", []))
+        self.last_target = getattr(self, "run_target", self.target())
+        self.last_headline = (headline, ok)
+        done = {r.source for r in results if r.converted}
+        self.last_failed = list(dict.fromkeys(r.source for r in results if (r.error or r.stopped)
+                                              and r.source not in done))
+        self.last_counts = (len(done), len({r.source for r in results if r.error}),
+                            len({r.source for r in results if r.stopped}))
+        self.update_last_card()
+        if getattr(self, "plan", None) is None:
+            self.show_drop_zone(True)
+
+    def update_last_card(self):
+        if not self.last_files:
+            return
+        files, now = self.last_files, self.target()
+        count = len(files)
+        done, failed, left = self.last_counts
+        parts = [f"{done} converted"] + ([f"{failed} failed"] if failed else []) + (
+            [f"{left} not started"] if left else [])
+        what = f"{count} files" if count > 1 else files[0].name
+        self.last_text.configure(text=f"Last run: {what} for the {self.last_target.label}   ·   " + " · ".join(parts))
+        same = "the same file" if count == 1 else f"the same {count} files"
+        again = ("shows its colours again" if count == 1
+                 else f"makes {same}")
+        if now.key != self.last_target.key:
+            why = (f"The printer changed since. Convert again {again} for the {now.label} with what's chosen "
+                   "above, without choosing them again.")
+        else:
+            why = (f"Convert again {again} with what's chosen above (another print profile, say), "
+                   "without choosing them again.")
+        self.last_why.configure(text=why)
+        if self.last_failed:
+            n = len(self.last_failed)
+            self.failed_button.configure(text="Only the failed one" if n == 1 else f"Only the {n} failed")
+            self.failed_button.pack(side="left", padx=(self.px(8), 0))
+        else:
+            self.failed_button.pack_forget()
+
+    def convert_again(self):
+        self.again(self.last_files)
+
+    def convert_failed(self):
+        self.again(self.last_failed)
+
+    def again(self, files: list[Path]):
+        files = [f for f in files if Path(f).exists()]
+        if not files or self.busy:
+            return
+        if len(files) == 1 and len(self.last_files) == 1:
+            self.prepare(files[0])     # one file: its colours, for the printer chosen now
+        else:
+            self.run(files)
 
     def show_results(self, headline: str, ok: bool):
         """a small window with each file's outcome, so it isn't missed in the log"""

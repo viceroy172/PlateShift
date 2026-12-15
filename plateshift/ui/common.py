@@ -37,6 +37,8 @@ DROP_EDGE = "#9fb7d6"
 WARN_BACK = "#fff8e6"      # a warning box, as under the printer when its profiles are missing
 WARN_EDGE = "#e8c766"
 WARN_TEXT = "#6b4a00"
+CARD_BACK = "#f3f8fd"      # the last run, on the Convert tab
+CARD_EDGE = "#b7d3ee"
 
 # each system's own fonts; mac tk draws the same point size noticeably smaller
 if sys.platform == "win32":

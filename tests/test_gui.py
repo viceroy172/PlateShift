@@ -951,6 +951,57 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(app.stop_button.winfo_ismapped())
         self.wait(self.panel_ready)
 
+    def test_convert_again_after_a_run(self):
+        app = self.app
+        app.printer.set(FOUR.label)
+        app.check.set(False)
+        good = write_project(self.tmp / "good.3mf", bambu_settings(), [[(128, 128)]])
+        bad = self.tmp / "bad.3mf"
+        bad.write_bytes(b"not a zip")
+        self.root.update()
+        self.assertFalse(app.last_card.winfo_ismapped())        # nothing run yet
+        app.run([good, bad])
+        self.wait(lambda: not app.busy and getattr(app, "results", None))
+        app.show_tab("convert")
+        self.root.update()
+        self.assertTrue(app.last_card.winfo_ismapped())
+        text = str(app.last_text.cget("text"))
+        self.assertIn(f"Last run: 2 files for the {FOUR.label}", text)
+        self.assertIn("1 converted", text)
+        self.assertIn("1 failed", text)
+        self.assertEqual(str(app.failed_button.cget("text")), "Only the failed one")
+        ran = []
+        app.run = lambda files, **k: ran.append(list(files))
+        app.again_button.invoke()
+        app.failed_button.invoke()
+        self.assertEqual(ran, [[good, bad], [bad]])
+        # another printer: said, and Convert again makes them for it
+        app.printer.set(ONE.label)
+        self.root.update()
+        self.assertIn(f"for the {ONE.label}", str(app.last_why.cget("text")))
+        self.assertIn("printer changed", str(app.last_why.cget("text")))
+        # the card makes way for a file's colour panel
+        del app.run
+        app.handle_files([self.six_colours()])
+        self.wait(self.panel_ready)
+        self.root.update()
+        self.assertFalse(app.last_card.winfo_ismapped())
+
+    def test_convert_again_for_one_file_shows_its_colours_again(self):
+        app = self.app
+        app.printer.set(FOUR.label)
+        app.check.set(False)
+        good = write_project(self.tmp / "good.3mf", bambu_settings(), [[(128, 128)]])
+        app.run([good])
+        self.wait(lambda: not app.busy and getattr(app, "results", None))
+        app.show_tab("convert")
+        self.root.update()
+        self.assertFalse(app.failed_button.winfo_ismapped())     # nothing failed
+        shown = []
+        app.prepare = shown.append
+        app.again_button.invoke()
+        self.assertEqual(shown, [good])     # its colours and toolheads, for the printer chosen now
+
     def test_popups_open_on_the_windows_own_screen(self):
         # a second screen to the left has negative x: a popup must stay on it, not jump
         # to the main screen's left edge
