@@ -15,15 +15,13 @@ from ..colour import lab_to_srgb
 from ..jpeg import ppm
 from .common import FAIL_COLOUR, MUTED, OK_COLOUR, PRIMARY, WARN_COLOUR, _settings_file, save_settings, ui_font
 
-COLOUR_NAMES = ["White", "Red", "Yellow", "Blue", "Cyan", "Magenta", "Black", "Green", "Orange", "Grey"]
+COLOUR_NAMES = calibration.COLOUR_NAMES
 PHOTO_BOX = (520, 390)    # where the photo is shown, before scaling for the screen
 LOUPE = 21                # photo pixels across the magnified view
 RING = 10                 # a corner ring's radius on screen
 
 
-def name_for(colour: str) -> str:
-    """the plain colour name nearest a filament's colour"""
-    return min(COLOUR_NAMES, key=lambda n: sendprint._difference(colour, DEFAULT_HEX[n.lower()]))
+name_for = calibration.colour_name
 
 
 def _hex(lab) -> str:
@@ -109,6 +107,12 @@ class Calibrate:
         grid = ttk.Frame(left)
         grid.pack(anchor="w", pady=(self.px(8), 0))
         c["rows"] = []
+        c["reported"] = [None] * target.toolheads      # the colour the printer reports, per toolhead
+
+        def reported(i: int) -> str | None:
+            """toolhead i's reported colour, while its name still fits it (not changed by hand)"""
+            colour = c["reported"][i]
+            return colour if colour and name_for(colour) == c["rows"][i][0].get().strip().title() else None
         for i in range(target.toolheads):
             ttk.Label(grid, text=f"{word} {i + 1}").grid(row=i, column=0, sticky="w", pady=2)
             swatch = tk.Label(grid, width=2, relief="solid", borderwidth=1)
@@ -119,9 +123,9 @@ class Calibrate:
             brand = tk.StringVar(value=filaments[i])
             ttk.Entry(grid, textvariable=brand, width=22).grid(row=i, column=3, sticky="w", padx=(8, 0))
 
-            def recolour(*_, name=name, swatch=swatch):
+            def recolour(*_, name=name, swatch=swatch, i=i):
                 try:
-                    swatch.configure(bg=DEFAULT_HEX.get(name.get().strip().lower(), "#888888"))
+                    swatch.configure(bg=reported(i) or DEFAULT_HEX.get(name.get().strip().lower(), "#888888"))
                 except tk.TclError:
                     pass
                 draw()
@@ -164,7 +168,8 @@ class Calibrate:
         def card() -> calibration.Card | None:
             try:
                 return calibration.make_card([v.get() for v, _ in c["rows"]], c["material"].get(),
-                                             layers=self.calibration_layers)
+                                             layers=self.calibration_layers,
+                                             colours=[reported(i) for i in range(len(c["rows"]))])
             except calibration.CalibrationError as exc:
                 c["card_status"].configure(text=f"✗ {exc}", fg=FAIL_COLOUR)
                 return None
@@ -257,11 +262,13 @@ class Calibrate:
             def fill(slots):
                 for slot in slots:
                     if slot.loaded and 1 <= slot.slot <= len(c["rows"]):
+                        c["reported"][slot.slot - 1] = slot.colour
                         c["rows"][slot.slot - 1][0].set(name_for(slot.colour))
             self.background(lambda: sendprint.flashforge_slots(sendprint.flashforge_detail(conn)), done=fill,
                             failed=lambda exc: None)
         for recolour in c["recolours"]:
             recolour()
+        c["card"] = card
         c["save_card"] = save_card
         c["send_card"] = send_card
         read_loaded()

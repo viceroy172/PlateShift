@@ -19,12 +19,13 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import colourprint
 from .colordb import DEFAULT_HEX, Channel, ColorDB, Entry
-from .colour import lab_to_srgb, srgb_to_lab
+from .colour import delta_e76, lab_to_srgb, srgb_to_lab
 from .colourmatch import RecipeMap
 
 # the card sits this far from the bed's right edge, leaving the left for the prime tower
@@ -158,13 +159,36 @@ def _rgb(colour: str) -> tuple[int, int, int]:
     return int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
 
 
-def make_card(loaded: list[str], material: str = "PLA", layers: int = 5) -> Card:
-    """a card for the filaments loaded, toolhead 1 first ("white", "red", ...)"""
-    names = [n.strip() for n in loaded if n.strip()]
+COLOUR_NAMES = ["White", "Red", "Yellow", "Blue", "Cyan", "Magenta", "Black", "Green", "Orange", "Grey"]
+_HEX = re.compile(r"#[0-9A-Fa-f]{6}")
+
+
+def colour_name(colour: str) -> str:
+    """the plain colour name nearest a filament's colour (#RRGGBB)"""
+    lab = srgb_to_lab(_rgb(colour))
+    return min(COLOUR_NAMES, key=lambda n: delta_e76(lab, srgb_to_lab(_rgb(DEFAULT_HEX[n.lower()]))))
+
+
+def make_card(loaded: list[str], material: str = "PLA", layers: int = 5,
+              colours: list[str | None] | None = None) -> Card:
+    """a card for the filaments loaded, toolhead 1 first: each a name ("white", "red", ...) or the
+    colour a printer reports (#RRGGBB). colours: the reported colour per toolhead, where known.
+    The card's file then holds the printer's own colours, so sending maps it exactly"""
+    names, hexes = [], []
+    given = [n.strip() for n in loaded if n.strip()]
+    for i, entry in enumerate(given):
+        reported = colours[i] if colours and i < len(colours) else None
+        if entry.startswith("#"):
+            reported, entry = entry, ""
+        if reported is not None and not _HEX.fullmatch(reported):
+            raise CalibrationError(f"{reported} isn't a colour: write it as #RRGGBB.")
+        name = entry.title() or colour_name(reported or "#808080")
+        names.append(name)
+        hexes.append(reported.upper() if reported else DEFAULT_HEX.get(name.lower(), "#808080"))
     if "white" not in [n.lower() for n in names]:
         raise CalibrationError("One of the filaments must be white: the card's base and border are printed in it, "
                                "and the photo is measured against it.")
-    channels = [Channel(n.title(), material, DEFAULT_HEX.get(n.lower(), "#808080")) for n in names]
+    channels = [Channel(n, material, h) for n, h in zip(names, hexes, strict=True)]
     base = [n.lower() for n in names].index("white")
     return Card(channels, layers=layers, base_channel=base, material=material)
 

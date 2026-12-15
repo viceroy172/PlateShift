@@ -94,6 +94,19 @@ class CardTests(unittest.TestCase):
         self.assertLess(max(w, h), 160)                   # leaves room for the prime tower on a 250 mm bed
         self.assertEqual(card.dark_channel, 3)            # marks in the darkest: blue
 
+    def test_the_printer_s_own_colours(self):
+        # what the printer reports is kept, so the card's file matches what's loaded exactly
+        # (a textbook magenta beside the printer's violet one looked like the wrong filament)
+        card = calibration.make_card(["white", "#4CAAF8", "#F435F6", "yellow"], "PLA")
+        self.assertEqual([c.colour for c in card.channels], ["White", "Cyan", "Magenta", "Yellow"])
+        self.assertEqual([c.hex for c in card.channels], ["#FFFFFF", "#4CAAF8", "#F435F6", "#F4EE2A"])
+        card = calibration.make_card(["white", "cyan", "magenta", "yellow"], "PLA",
+                                     colours=[None, None, "#f435f6", None])
+        self.assertEqual(card.channels[2].hex, "#F435F6")
+        self.assertEqual(card.channels[1].hex, "#0086D6")       # no colour reported: the usual one
+        with self.assertRaises(calibration.CalibrationError):
+            calibration.make_card(["white", "#12345"], "PLA")      # not a colour
+
     def test_needs_white_for_the_base(self):
         with self.assertRaises(calibration.CalibrationError):
             calibration.make_card(["red", "yellow", "blue", "black"], "PLA")

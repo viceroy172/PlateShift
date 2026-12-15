@@ -1904,17 +1904,36 @@ class WindowTests(unittest.TestCase):
         c = app.calib
         # what's loaded, as the printer reports it
         self.wait(lambda: [v.get() for v, _ in c["rows"]] == ["White", "Red", "Yellow", "Blue"])
+        self.wait(lambda: all(c["reported"]))       # the printer's answer, not just the usual names
         c["rows"][1][1].set("BMA PLA+")      # its maker, for your notes
         out = self.tmp / "card - Four.3mf"
         saved = self.gui.filedialog.asksaveasfilename
         self.gui.filedialog.asksaveasfilename = lambda **k: str(out)
         self.addCleanup(setattr, self.gui.filedialog, "asksaveasfilename", saved)
         c["save_card"]()
-        self.wait(lambda: Path(str(out) + ".card.json").is_file())
+        self.wait(lambda: "calibration_card" in app.settings)
+        self.assertTrue(Path(str(out) + ".card.json").is_file())
         card = app.settings["calibration_card"]
         self.assertEqual([ch["color"] for ch in card["card"]["channels"]], ["White", "Red", "Yellow", "Blue"])
+        # the colours the printer reports, not textbook ones: sending then maps without a warning
+        self.assertEqual([ch["hex_color"] for ch in card["card"]["channels"]],
+                         ["#FFFFFF", "#F82D29", "#FFF245", "#2E54DD"])
         self.assertEqual(card["filaments"][1], "BMA PLA+")
         self.assertEqual(json.loads((self.tmp / "settings.json").read_text())["calibration_card"], card)
+
+    def test_calibration_colour_changed_by_hand(self):
+        app = self.app
+        self.calibration_setup()
+        app.calibration_layers = 2
+        app.calibrate()
+        c = app.calib
+        self.wait(lambda: [v.get() for v, _ in c["rows"]] == ["White", "Red", "Yellow", "Blue"])
+        self.wait(lambda: all(c["reported"]))       # the printer's answer, not just the usual names
+        c["rows"][1][0].set("Orange")       # the printer had it wrong: the reported red no longer applies
+        made = c["card"]()
+        self.assertEqual(made.channels[1].colour, "Orange")
+        self.assertNotEqual(made.channels[1].hex, "#F82D29")
+        self.assertEqual(made.channels[3].hex, "#2E54DD")
 
     def test_calibration_step_two_reads_the_photo(self):
         from test_calibration import TRUTH, photo, small_card

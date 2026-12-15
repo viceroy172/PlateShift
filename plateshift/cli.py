@@ -141,7 +141,8 @@ def build_parser() -> argparse.ArgumentParser:
     steps = cal.add_subparsers(dest="step", required=True)
     card = steps.add_parser("card", help="make the calibration card for the filaments loaded")
     card.add_argument("--loaded", required=True, metavar="WHITE,RED,...",
-                      help="the colours loaded, toolhead 1 first, e.g. white,red,yellow,blue (one must be white)")
+                      help="the colours loaded, toolhead 1 first, e.g. white,red,yellow,blue (one must be white); "
+                           "a colour the printer reports can be given as #RRGGBB instead of a name")
     card.add_argument("--material", default="PLA", help="PLA or PETG (default: PLA)")
     card.add_argument("--layers", type=int, default=5, help=argparse.SUPPRESS)   # small cards, for tests
     card.add_argument("-p", "--printer", default="c5p", choices=sorted(BY_KEY), help="target printer (default: c5p)")
