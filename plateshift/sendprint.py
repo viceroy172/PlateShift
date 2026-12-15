@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import http.client
+import itertools
 import json
 import os
 import re
@@ -223,6 +224,54 @@ def flashforge_slots(detail: dict) -> list[Slot]:
     return slots
 
 
+# two filament colours this far apart (CIE76 in Lab) look clearly different: yellow and red are
+# about 60 apart, two makers' yellows under 15
+POOR_MATCH = 30.0
+
+
+def _lab(colour: str):
+    from .colour import srgb_to_lab
+    text = (colour or "").strip().lstrip("#")
+    if len(text) < 6:
+        return None
+    try:
+        return srgb_to_lab((int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)))
+    except ValueError:
+        return None
+
+
+def _difference(a: str, b: str) -> float:
+    from .colour import delta_e76
+    la, lb = _lab(a), _lab(b)
+    return delta_e76(la, lb) if la is not None and lb is not None else POOR_MATCH * 4
+
+
+def poor_match(wanted: str, loaded: str) -> bool:
+    """the filament loaded looks clearly different from the colour the print wants"""
+    return _difference(wanted, loaded) > POOR_MATCH
+
+
+def suggest_slots(tool_colours: list[str], slots: list, used: list[bool] | None = None) -> dict[int, int]:
+    """g-code filament (from 0) -> the printer's slot (from 1) whose loaded colour is closest, each
+    slot used once while there are enough; equally good, the same number. filaments the print never
+    uses, and empty slots, are left out"""
+    tools = [t for t in range(len(tool_colours)) if not used or (t < len(used) and used[t])]
+    loaded = [s for s in slots if s.loaded]
+    if not tools or not loaded:
+        return {}
+
+    def cost(tool: int, slot) -> float:
+        return _difference(tool_colours[tool], slot.colour) + 0.001 * abs(tool + 1 - slot.slot)
+    if len(tools) <= len(loaded) <= 8:
+        best = min(itertools.permutations(loaded, len(tools)),
+                   key=lambda chosen: sum(cost(t, s) for t, s in zip(tools, chosen)))
+        return {t: s.slot for t, s in zip(tools, best)}
+    found = {}
+    for t in tools:     # more filaments than slots: each to its nearest, shared
+        found[t] = min(loaded, key=lambda slot: cost(t, slot)).slot   # noqa: B023  (used at once)
+    return found
+
+
 @dataclass
 class Mapping:
     tool: int          # the g-code's filament, from 0
@@ -430,9 +479,11 @@ class Sent:
 
 
 def send(conn: Connection, gcode: Path, start: bool, tool_colours: list[str] | None = None,
-         tool_materials: list[str] | None = None) -> Sent:
-    """upload gcode and start it if asked. tool_colours/tool_materials: the g-code's
-    filaments, for the flashforge slot mapping (each tool to the same-numbered slot)"""
+         tool_materials: list[str] | None = None, mapping: dict[int, int] | None = None) -> Sent:
+    """upload gcode and start it if asked. tool_colours/tool_materials: the g-code's filaments,
+    for the flashforge slot mapping. mapping: g-code filament (from 0) -> slot (from 1), as
+    chosen in the send window; without it each goes to the slot with the closest colour.
+    a printer sent a file this way never asks for a mapping itself"""
     if conn.kind == "flashforge":
         if not conn.serial or not conn.check_code:
             raise SendError("Flashforge printers need their serial number and check code, from the printer's "
@@ -441,19 +492,30 @@ def send(conn: Connection, gcode: Path, start: bool, tool_colours: list[str] | N
         tools = tool_colours or []
         used = gcode_used(gcode)
         if len(tools) > 1 or start:
-            slots = {s.slot: s for s in flashforge_slots(flashforge_detail(conn))}
+            found = flashforge_slots(flashforge_detail(conn))
+            slots = {s.slot: s for s in found}
+            if mapping is None:
+                mapping = suggest_slots(tools, found, used)
+                # a filament no loaded slot could take still goes to its own number, to be told about
+                for tool in range(len(tools)):
+                    if tool not in mapping and not (used and tool < len(used) and not used[tool]):
+                        mapping[tool] = tool + 1
             for tool, colour in enumerate(tools):
                 if used and tool < len(used) and not used[tool]:
                     continue   # a filament the print never uses needs no slot
-                slot = slots.get(tool + 1)
+                slot = slots.get(mapping.get(tool, tool + 1))
                 if slot is None:
                     continue
                 mappings.append(Mapping(tool, slot.slot, slot.material, colour, slot.colour))
                 wanted = (tool_materials or [""] * len(tools))[tool] if tool_materials else ""
                 if not slot.loaded:
                     notes.append(f"slot {slot.slot} has no filament loaded")
-                elif wanted and slot.material and wanted.upper() != slot.material.upper():
+                    continue
+                if wanted and slot.material and wanted.upper() != slot.material.upper():
                     notes.append(f"slot {slot.slot} has {slot.material}, the print wants {wanted}")
+                if slot.colour and colour and poor_match(colour, slot.colour):
+                    notes.append(f"slot {slot.slot} holds {slot.colour.upper()}, the print wants "
+                                 f"{colour.upper()} there")
         flashforge_upload(conn, gcode, start, mappings)
         return Sent(_host(conn.host), safe_name(Path(gcode).name), start, notes)
     if conn.kind == "creality":

@@ -98,7 +98,9 @@ class SendTests(unittest.TestCase):
         self.assertEqual((colours, materials), (["#FF0000", "#00FF00"], ["PLA", "PETG"]))
         sent = sendprint.send(conn, self.gcode, start=False, tool_colours=colours, tool_materials=materials)
         self.assertFalse(sent.started)
-        self.assertEqual(sent.notes, ["slot 2 has PLA, the print wants PETG"])
+        # slot 2 has white PLA; the print wants green PETG there: both said
+        self.assertEqual(sent.notes, ["slot 2 has PLA, the print wants PETG",
+                                      "slot 2 holds #FFFFFF, the print wants #00FF00 there"])
         detail, upload = printer.requests
         self.assertEqual(detail[0], "POST /detail")
         self.assertEqual(json.loads(detail[2]), {"serialNumber": "SN123", "checkCode": "abcd1234"})
@@ -142,6 +144,55 @@ class SendTests(unittest.TestCase):
         detail = sendprint.flashforge_detail(sendprint.Connection("flashforge", "127.0.0.1", "SN", "code"))
         self.assertEqual(detail["status"], "ready")
         self.assertEqual(detail["name"], "x" * 40)
+
+    LOADED = {"code": 0, "detail": {"matlStationInfo": {"slotInfos": [
+        {"slotId": 1, "hasFilament": True, "materialName": "PLA", "materialColor": "#FFFFFF"},
+        {"slotId": 2, "hasFilament": True, "materialName": "PLA", "materialColor": "#F82D29"},
+        {"slotId": 3, "hasFilament": True, "materialName": "PLA", "materialColor": "#FFF245"},
+        {"slotId": 4, "hasFilament": True, "materialName": "PLA", "materialColor": "#2E54DD"}]}}}
+    CMYW = ["#FFFFFF", "#F4EE2A", "#EC008C", "#0086D6"]    # white, yellow, magenta, cyan
+
+    def loaded_printer(self):
+        printer = FakePrinter(lambda m, p, h: self.LOADED if p == "/detail" else {"code": 0, "message": "Success"})
+        self.addCleanup(printer.close)
+        sendprint.FLASHFORGE_PORT, saved = printer.port, sendprint.FLASHFORGE_PORT
+        self.addCleanup(setattr, sendprint, "FLASHFORGE_PORT", saved)
+        return printer, sendprint.Connection("flashforge", "127.0.0.1", "SN", "code")
+
+    def test_each_colour_goes_to_the_closest_loaded_filament(self):
+        # white, red, yellow, blue loaded; the file wants white, yellow, magenta, cyan:
+        # yellow must go to toolhead 3 (yellow), not 2 (red), as it did by number
+        slots = sendprint.flashforge_slots(self.LOADED["detail"])
+        self.assertEqual(sendprint.suggest_slots(self.CMYW, slots), {0: 1, 1: 3, 2: 2, 3: 4})
+        # by number when they all match
+        same = [s.colour for s in slots]
+        self.assertEqual(sendprint.suggest_slots(same, slots), {0: 1, 1: 2, 2: 3, 3: 4})
+        # filaments the print never uses get no toolhead
+        self.assertEqual(sendprint.suggest_slots(self.CMYW, slots, used=[True, True, False, False]), {0: 1, 1: 3})
+        # an empty toolhead is left out
+        empty = [sendprint.Slot(1, "PLA", "#FFFFFF", True), sendprint.Slot(2, "PLA", "#FFF245", False),
+                 sendprint.Slot(3, "PLA", "#FFF245", True)]
+        self.assertEqual(sendprint.suggest_slots(["#FFFFFF", "#FFFF00"], empty), {0: 1, 1: 3})
+
+    def test_sending_maps_by_colour(self):
+        printer, conn = self.loaded_printer()
+        gcode = self.tmp / "chart.gcode"
+        gcode.write_text("G28\nT0\nT1\nT2\nT3\n")
+        sendprint.send(conn, gcode, False, self.CMYW, ["PLA"] * 4)
+        upload = printer.requests[-1]
+        mappings = json.loads(base64.b64decode(upload[1]["materialmappings"]))
+        self.assertEqual([(m["toolId"], m["slotId"]) for m in mappings], [(0, 1), (1, 3), (2, 2), (3, 4)])
+
+    def test_a_mapping_chosen_by_hand_is_kept_and_a_poor_match_said(self):
+        printer, conn = self.loaded_printer()
+        gcode = self.tmp / "chart.gcode"
+        gcode.write_text("G28\nT0\nT1\nT2\nT3\n")
+        sent = sendprint.send(conn, gcode, False, self.CMYW, ["PLA"] * 4, mapping={0: 1, 1: 2, 2: 3, 3: 4})
+        mappings = json.loads(base64.b64decode(printer.requests[-1][1]["materialmappings"]))
+        self.assertEqual([(m["toolId"], m["slotId"]) for m in mappings], [(0, 1), (1, 2), (2, 3), (3, 4)])
+        self.assertTrue(any("slot 2" in n and "#F4EE2A" in n for n in sent.notes), sent.notes)
+        self.assertTrue(sendprint.poor_match("#F4EE2A", "#F82D29"))      # yellow wanted, red loaded
+        self.assertFalse(sendprint.poor_match("#F4EE2A", "#FFF245"))     # two yellows
 
     def test_flashforge_refusal_is_explained(self):
         printer = FakePrinter(lambda m, p, h: {"code": 1, "message": "Parameters is error"})

@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import time
 import tkinter as tk
+import zipfile
 from pathlib import Path
 from tkinter import messagebox, ttk
 
@@ -121,6 +123,19 @@ class Printer:
                 plate.set("1")
         which.trace_add("write", show_plates)
         show_plates()
+        # which toolhead each of the file's colours prints from: a file sent over the network never
+        # gets the printer's own mapping screen, so it's chosen here
+        map_rows: list = []      # (g-code filament from 0, its toolhead choice)
+        map_choices: list = []
+        map_state: dict = {"slots": [], "why": ""}
+        map_frame = ttk.Frame(box)
+        map_note = tk.Label(box, text="", fg=WARN_COLOUR, wraplength=self.px(380), justify="left", font=ui_font(9),
+                            **({"bg": self.bg} if self.bg else {}))
+        if kind == "flashforge":
+            row += 1
+            map_frame.grid(row=row, column=0, columnspan=2, sticky="w", pady=(10, 0))
+            row += 1
+            map_note.grid(row=row, column=0, columnspan=2, sticky="w")
         start = tk.BooleanVar(value=False)
         every = tk.BooleanVar(value=False)
         several = len(items) > 1 or len(item.gcode) > 1
@@ -167,6 +182,121 @@ class Printer:
         def say(text: str, colour: str = MUTED):
             self.later(lambda: status.winfo_exists() and status.configure(text=text, fg=colour))
 
+        def file_colours(it) -> list[str]:
+            try:
+                with zipfile.ZipFile(it.output) as z:
+                    found = json.loads(z.read("Metadata/project_settings.config")).get("filament_colour")
+                return [str(c) for c in found or []]
+            except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+                return []
+
+        def file_used(it, count: int) -> list[bool]:
+            made = [Path(f) for f in it.gcode if Path(f).is_file()]
+            used = sendprint.gcode_used(made[0]) if made else []
+            return used or [True] * count
+
+        def swatch(colour: str) -> tk.Label:
+            label = tk.Label(map_frame, width=2, relief="solid", borderwidth=1)
+            try:
+                label.configure(bg=colour)
+            except tk.TclError:
+                label.configure(bg="#888888")
+            return label
+
+        def slot_of(choice: str) -> int:
+            try:
+                return int(choice.split()[1])
+            except (IndexError, ValueError):
+                return 0
+
+        def check_mapping():
+            colours = file_colours(current())
+            slots = {sl.slot: sl for sl in map_state["slots"]}
+            word = target.slot_word.lower()
+            poor = []
+            for tool, var in map_rows:
+                sl = slots.get(slot_of(var.get()))
+                if sl is not None and tool < len(colours) and sendprint.poor_match(colours[tool], sl.colour):
+                    poor.append(f"Colour {tool + 1} ({colours[tool].upper()}) goes to {word} {sl.slot}, "
+                                f"which holds {sl.colour.upper()}")
+            map_note.configure(text="⚠ " + "; ".join(poor) + ". Check that's what you want." if poor else "")
+
+        def show_mapping(*_):
+            for child in map_frame.winfo_children():
+                child.destroy()
+            map_rows.clear()
+            map_choices.clear()
+            map_note.configure(text="")
+            it = current()
+            colours = file_colours(it)
+            if len(colours) < 2:
+                return
+            ttk.Label(map_frame, text="Filaments", font=ui_font(9, "bold")).grid(row=0, column=0, columnspan=5,
+                                                                                 sticky="w")
+            slots = [sl for sl in map_state["slots"] if sl.loaded]
+            if not slots:
+                ttk.Label(map_frame, foreground=MUTED, wraplength=self.px(360), justify="left",
+                          text=map_state["why"] or "Asking the printer what's loaded…").grid(
+                    row=1, column=0, columnspan=5, sticky="w")
+                return
+            word = target.slot_word
+            used = file_used(it, len(colours))
+            suggested = sendprint.suggest_slots(colours, slots, used)
+            map_choices.extend(f"{word} {sl.slot} · {sl.material or 'filament'}" for sl in slots)
+            by_slot = {sl.slot: sl for sl in slots}
+            for tool, colour in enumerate(colours):
+                if tool < len(used) and not used[tool]:
+                    continue   # never printed: needs no toolhead
+                r = len(map_rows) + 1
+                swatch(colour).grid(row=r, column=0, padx=(0, 6), pady=2)
+                ttk.Label(map_frame, text=f"Colour {tool + 1}").grid(row=r, column=1, sticky="w")
+                ttk.Label(map_frame, text="→", foreground=MUTED).grid(row=r, column=2, padx=8)
+                number = suggested.get(tool, tool + 1)
+                var = tk.StringVar(value=next((c for c in map_choices if slot_of(c) == number), map_choices[0]))
+                ttk.Combobox(map_frame, textvariable=var, values=list(map_choices), state="readonly",
+                             width=20).grid(row=r, column=3, sticky="w")
+                held = swatch(by_slot[slot_of(var.get())].colour if slot_of(var.get()) in by_slot else "#888888")
+                held.grid(row=r, column=4, padx=(6, 0))
+
+                def changed(*_, var=var, held=held):
+                    sl = by_slot.get(slot_of(var.get()))
+                    if sl is not None:
+                        try:
+                            held.configure(bg=sl.colour)
+                        except tk.TclError:
+                            pass
+                    check_mapping()
+                var.trace_add("write", changed)
+                map_rows.append((tool, var))
+            check_mapping()
+
+        def read_slots():
+            if kind != "flashforge":
+                return
+            if not (host.get().strip() and serial.get().strip() and check.get().strip()):
+                map_state.update(slots=[], why="Fill in the address, serial number and check code to see what's "
+                                               "loaded; each colour then goes to the closest one.")
+                show_mapping()
+                return
+            conn = sendprint.Connection(kind, host.get().strip(), serial.get().strip(), check.get().strip())
+
+            def read():
+                return sendprint.flashforge_slots(sendprint.flashforge_detail(conn))
+
+            def got(slots):
+                map_state.update(slots=slots, why="" if slots else "The printer didn't say what's loaded.")
+                if win.winfo_exists():
+                    show_mapping()
+
+            def failed(exc):
+                map_state.update(slots=[], why=f"Couldn't ask the printer what's loaded ({exc}). When sent, each "
+                                               "colour goes to the closest one it reports.")
+                if win.winfo_exists():
+                    show_mapping()
+            self.background(read, done=got, failed=failed)
+        which.trace_add("write", show_mapping)
+        read_slots()
+
         def watch():
             address = host.get().strip()
             if not address:
@@ -194,6 +324,9 @@ class Printer:
             self.camera_tick()
             conn = sendprint.Connection(kind, address, entry.get("serial", ""), entry.get("check_code", ""))
             starting = start.get() and not every.get()
+            # the toolheads chosen above, for the one file shown; sending every file maps each by colour
+            chosen = ({tool: slot_of(var.get()) for tool, var in map_rows}
+                      if map_rows and not every.get() else None)
             send.configure(state="disabled")
             if every.get():
                 jobs = [(i, None) for i in items]        # every plate of every file
@@ -237,7 +370,8 @@ class Printer:
                         colours, materials = sendprint.gcode_filaments(upload)
                         say("Starting the print…" if starting else
                             f"Sending {index} of {len(uploads)}: {name}…" if len(uploads) > 1 else "Sending…")
-                        sent = sendprint.send(conn, upload, starting, colours, materials)
+                        sent = sendprint.send(conn, upload, starting, colours, materials,
+                                              **({"mapping": chosen} if chosen else {}))
                     finally:
                         scratch.remove(upload.parent)   # sent (or not): the copy isn't needed
                     sent_names.append(sent.file)
@@ -273,7 +407,8 @@ class Printer:
             self.background(work, done=sent_all, failed=not_sent)
         send.configure(command=go)
         win.bind("<Escape>", lambda e: win.destroy())
-        self.send_vars = {"host": host, "serial": serial, "check": check, "start": start, "plate": plate,
+        self.send_vars = {"mapping": map_rows, "mapping_choices": map_choices, "mapping_note": map_note,
+                          "host": host, "serial": serial, "check": check, "start": start, "plate": plate,
                           "send": go, "status": status, "watch": watch, "file": which,
                           "every": every}  # for tests
 

@@ -1849,6 +1849,42 @@ class WindowTests(unittest.TestCase):
         v = app.send_vars
         self.assertEqual((v["serial"].get(), v["host"].get()), ("MINE", "10.0.0.5"))
 
+    def test_send_window_maps_filaments_by_colour(self):
+        from test_sendprint import SendTests
+
+        from plateshift import sendprint
+        app = self.app
+        target = Target("ffc5p", "Flashforge Creator 5 Pro", "Flashforge", MACHINE, "0.20mm Standard @T", 4, "C5P")
+        out = write_project(self.tmp / "chart - C5P.3mf", bambu_settings(filament_colour=SendTests.CMYW),
+                            [[(128, 128)]])
+        gcode = self.tmp / "chart.gcode"
+        gcode.write_text("G28\nT0\nT1\nT2\nT3\n; filament_colour = #FFFFFF;#F4EE2A;#EC008C;#0086D6\n")
+        sent = []
+        g = self.gui
+        saved = (g.sendprint.flashforge_detail, g.sendprint.send)
+        g.sendprint.flashforge_detail = lambda conn: SendTests.LOADED["detail"]
+        g.sendprint.send = lambda conn, path, start, colours, materials, mapping=None: (
+            sent.append(mapping) or sendprint.Sent(conn.host, path.name, start))
+        self.addCleanup(lambda: setattr(g.sendprint, "flashforge_detail", saved[0])
+                        or setattr(g.sendprint, "send", saved[1]))
+        app.settings["printer_hosts"] = {"ffc5p": {"host": "10.0.0.5", "serial": "SN", "check_code": "code1234"}}
+        app.send_dialog(made(out, target, gcode=[gcode]))
+        v = app.send_vars
+        self.wait(lambda: len(v["mapping"]) == 4)
+        picks = {tool: var.get() for tool, var in v["mapping"]}
+        self.assertTrue(picks[0].startswith("Toolhead 1"))   # white -> white
+        self.assertTrue(picks[1].startswith("Toolhead 3"))   # yellow -> yellow, not red by number
+        self.assertTrue(picks[3].startswith("Toolhead 4"))   # cyan -> blue, the nearest
+        # swapped by hand to the red one: said before sending
+        dict(v["mapping"])[1].set(next(x for x in v["mapping_choices"] if x.startswith("Toolhead 2")))
+        self.root.update()
+        self.assertIn("Colour 2", str(v["mapping_note"].cget("text")))
+        self.assertIn("toolhead 2", str(v["mapping_note"].cget("text")))
+        v["send"]()
+        self.wait(lambda: sent)
+        self.assertEqual(sent[0][1], 2)                     # as you set it
+        self.assertEqual(sent[0][0], 1)
+
     def test_result_lines(self):
         from plateshift.testslice import SliceResult
         lines = self.gui.App.result_lines
