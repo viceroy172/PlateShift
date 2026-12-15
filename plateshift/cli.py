@@ -122,6 +122,9 @@ def build_parser() -> argparse.ArgumentParser:
     col.add_argument("--width-mm", type=float, default=100, help="how wide to print it (default: 100)")
     col.add_argument("--pixel-mm", type=float,
                      help="pixel size (default: the database's line width, 0.42 mm)")
+    col.add_argument("--loaded", metavar="WHITE,RED,...",
+                     help="the colours loaded, toolhead 1 first, e.g. white,red,yellow,blue: each colour is "
+                          "printed from the toolhead holding it (default: toolheads in the database's order)")
     col.add_argument("--dither", action="store_true",
                      help="mix neighbouring colours for smoother shades (best for photos)")
     col.add_argument("-p", "--printer", default="c5p", choices=sorted(BY_KEY),
@@ -292,6 +295,7 @@ def _colourprint(args, target, lib) -> int:
     try:
         db = colordb.load(colordb.find(args.db, args.brand, args.material))
         colourprint.check_printer(target, db)
+        heads = colourprint.heads_for(db, args.loaded.split(",")) if args.loaded else None
         pixel = args.pixel_mm or db.line_width
         picture = colourmatch.load_for_print(args.image, args.width_mm, pixel)
     except (colordb.ColorDBError, colourprint.ColourPrintError, colourmatch.ImageError, ValueError) as exc:
@@ -305,13 +309,14 @@ def _colourprint(args, target, lib) -> int:
           f"{db.name} ({'dithered' if args.dither else 'nearest colour'})")
     recipes = colourmatch.match(picture, db, dither=args.dither)
     word = target.slot_word.lower()
-    for n, channel in enumerate(db.channels, start=1):
-        print(f"  {word} {n}: {channel.colour} {channel.material}".rstrip())
+    order = heads or [n + 1 for n in range(len(db.channels))]
+    for head, channel in sorted(zip(order, db.channels), key=lambda pair: pair[0]):
+        print(f"  {word} {head}: {channel.colour} {channel.material}".rstrip())
     named = args.image.with_name(f"{args.image.stem} - colour print.3mf")
     output = args.output or default_output(named, target)
     output = output if args.overwrite else unique_output(output)
     with tempfile.TemporaryDirectory(prefix="plateshift-colour-") as tmp:
-        source = colourprint.build(recipes, db, Path(tmp) / named.name, pixel, name=args.image.stem)
+        source = colourprint.build(recipes, db, Path(tmp) / named.name, pixel, name=args.image.stem, heads=heads)
         job = pipeline.Job(target, lib, ConvertOptions(), outputs={source: output}, overwrite=True,
                            tester=tester)
         results = pipeline.run_file(source, job, _Printed(args))

@@ -36,6 +36,25 @@ def check_printer(target, db: ColorDB) -> None:
             f"prints {target.toolheads}. Choose a printer with {needed} toolheads or slots.")
 
 
+def heads_for(db: ColorDB, loaded: list[str]) -> list[int]:
+    """the toolhead (from 1) for each of the database's colours, from the colours loaded in
+    toolhead order ("white", "red", ...): the print is made for the printer as it is"""
+    names = [n.strip().lower() for n in loaded]
+    heads = []
+    missing = []
+    for channel in db.channels:
+        want = channel.colour.strip().lower()
+        if want in names:
+            heads.append(names.index(want) + 1)
+        else:
+            missing.append(channel.colour)
+    if missing:
+        raise ColourPrintError(
+            f"{', '.join(missing)} isn't loaded: the {db.name} colours need "
+            f"{', '.join(c.colour for c in db.channels)}; loaded: {', '.join(n.strip() for n in loaded)}.")
+    return heads
+
+
 # --- the mesh -----------------------------------------------------------------
 
 def surface(cells: set[tuple[int, int, int]]) -> tuple[list[tuple[int, int, int]], list[tuple[int, int, int]]]:
@@ -164,9 +183,12 @@ def _mesh_xml(object_id: int, cells: set, pixel: float, layer: float, base_layer
     return "".join(out)
 
 
-def _settings(db: ColorDB, pixel: float) -> dict:
+def _settings(db: ColorDB, pixel: float, heads: list[int]) -> dict:
     material = "PETG" if db.material.startswith("PETG") else "PLA"
-    n = len(db.channels)
+    n = max(heads)
+    colours = ["#808080"] * n
+    for channel, head in zip(db.channels, heads):
+        colours[head - 1] = channel.hex
     width = _num(pixel)
     return {
         "printer_model": "Bambu Lab X1 Carbon",
@@ -177,7 +199,7 @@ def _settings(db: ColorDB, pixel: float) -> dict:
         "printable_height": "250",
         "filament_settings_id": [f"Generic {material} @BBL X1C"] * n,
         "filament_type": [material] * n,
-        "filament_colour": [c.hex for c in db.channels],
+        "filament_colour": colours,
         "nozzle_temperature": ["245" if material == "PETG" else "220"] * n,
         "layer_height": _num(db.layer_height),
         "initial_layer_print_height": _num(FIRST_LAYER),
@@ -197,8 +219,10 @@ def _settings(db: ColorDB, pixel: float) -> dict:
 
 
 def build(rmap: RecipeMap, db: ColorDB, path: Path, pixel: float | None = None,
-          name: str = "Colour print") -> Path:
-    """write the project: one object, a part per filament used and one for the base"""
+          name: str = "Colour print", heads: list[int] | None = None) -> Path:
+    """write the project: one object, a part per filament used and one for the base.
+    heads: the toolhead (from 1) for each of the database's colours; in its order if not given"""
+    heads = heads or [i + 1 for i in range(len(db.channels))]
     pixel = pixel or db.line_width
     layer = db.layer_height
     name = escape(name)
@@ -218,7 +242,7 @@ def build(rmap: RecipeMap, db: ColorDB, path: Path, pixel: float | None = None,
         settings_parts.append(
             f'    <part id="{number}" subtype="normal_part">\n'
             f'      <metadata key="name" value="{label}"/>\n'
-            f'      <metadata key="extruder" value="{channel + 1}"/>\n'
+            f'      <metadata key="extruder" value="{heads[channel]}"/>\n'
             f'    </part>\n')
     main_id = len(order) + 1
     objects = (f'<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="{CORE}">\n'
@@ -239,7 +263,7 @@ def build(rmap: RecipeMap, db: ColorDB, path: Path, pixel: float | None = None,
     model_settings = (
         '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'
         f'  <object id="{main_id}">\n    <metadata key="name" value="{name}"/>\n'
-        f'    <metadata key="extruder" value="{db.base_channel + 1}"/>\n'
+        f'    <metadata key="extruder" value="{heads[db.base_channel]}"/>\n'
         f'{"".join(settings_parts)}  </object>\n'
         '  <plate>\n    <metadata key="plater_id" value="1"/>\n'
         f'    <model_instance>\n      <metadata key="object_id" value="{main_id}"/>\n'
@@ -261,7 +285,7 @@ def build(rmap: RecipeMap, db: ColorDB, path: Path, pixel: float | None = None,
         z.writestr("3D/_rels/3dmodel.model.rels", model_rels)
         z.writestr(OBJECTS, objects)
         z.writestr("Metadata/model_settings.config", model_settings)
-        z.writestr("Metadata/project_settings.config", json.dumps(_settings(db, pixel), indent=4))
+        z.writestr("Metadata/project_settings.config", json.dumps(_settings(db, pixel, heads), indent=4))
         if ranges:
             z.writestr("Metadata/layer_config_ranges.xml", ranges)
     return path

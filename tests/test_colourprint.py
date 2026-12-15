@@ -150,6 +150,30 @@ class BuildTests(unittest.TestCase):
         self.assertAlmostEqual(max(xs) - min(xs), 1)
         self.assertEqual(len(found), 2)      # yellow and the base: nothing else is used
 
+    def test_built_for_the_order_filaments_are_loaded(self):
+        rybw = colordb.load(colordb.find("rybw", "BambuLab"))            # White, Yellow, Red, Blue
+        heads = colourprint.heads_for(rybw, ["white", "red", "yellow", "blue"])
+        self.assertEqual(heads, [1, 3, 2, 4])                            # yellow on 3, red on 2
+        rmap = colourmatch.RecipeMap(2, 1, [(1,) * 5, (2,) * 5], [(80, 0, 80), (50, 60, 40)])
+        out = colourprint.build(rmap, rybw, self.tmp / "p.3mf", pixel=1.0, heads=heads)
+        settings = json.loads(read(out, "Metadata/project_settings.config"))
+        by_head = [c.hex for c in rybw.channels]
+        self.assertEqual(settings["filament_colour"], [by_head[0], by_head[2], by_head[1], by_head[3]])
+        model = read(out, "Metadata/model_settings.config")
+        parts = dict(re.findall(r'<metadata key="name" value="(\w+)[^"]*"/>\s*<metadata key="extruder" value="(\d)"',
+                                model))
+        self.assertEqual((parts["Yellow"], parts["Red"], parts["Base"]), ("3", "2", "1"))
+
+    def test_loaded_colours_must_cover_the_palette(self):
+        rybw = colordb.load(colordb.find("rybw", "BambuLab"))
+        with self.assertRaises(colourprint.ColourPrintError) as e:
+            colourprint.heads_for(rybw, ["white", "red", "yellow", "cyan"])
+        self.assertIn("Blue", str(e.exception))
+        with self.assertRaises(colourprint.ColourPrintError):
+            colourprint.heads_for(rybw, ["white", "red"])                # too few
+        # names as people write them
+        self.assertEqual(colourprint.heads_for(rybw, [" White", "RED ", "yellow", "Blue"]), [1, 3, 2, 4])
+
     def test_needs_a_filament_per_colour(self):
         colourprint.check_printer(TARGET, DB)
         one = dataclasses.replace(TARGET, toolheads=1, label="Single")
@@ -205,6 +229,19 @@ class CommandTests(unittest.TestCase):
                                     "--width-mm", "2", "--pixel-mm", "1", "--dither")
         self.assertEqual(code, 0, err)
         self.assertTrue((self.tmp / "pic - colour print - T.3mf").exists())
+
+    def test_loaded_order_on_the_command_line(self):
+        image = png(self.tmp / "pic.png", quadrants())
+        out = self.tmp / "loaded.3mf"
+        code, text, err = self.run_cli("colourprint", str(image), "--db", "rybw", "--width-mm", "4",
+                                       "--pixel-mm", "1", "--loaded", "white,red,yellow,blue", "-o", str(out))
+        self.assertEqual(code, 0, err)
+        self.assertIn("toolhead 2: Red", text)
+        self.assertIn("toolhead 3: Yellow", text)
+        code, _, err = self.run_cli("colourprint", str(image), "--db", "rybw", "--loaded", "white,red,green,blue",
+                                    "--width-mm", "4", "--pixel-mm", "1")
+        self.assertEqual(code, 2)
+        self.assertIn("Yellow", err)
 
     def test_refused_without_enough_filaments(self):
         self.target = dataclasses.replace(TARGET, toolheads=1, label="Single")
