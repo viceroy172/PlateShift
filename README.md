@@ -463,7 +463,7 @@ hold the meshes, with painted colours stored per triangle as a small bit-packed 
 `inherits` chains (`plateshift/profiles.py`), reading OrcaSlicer's packed `.opc`
 profile files itself where needed (`plateshift/opc.py`, written from the layout in
 OrcaSlicer's `docs/HLSD/preset-cache.md`), builds new project settings and rewrites
-the colours (`plateshift/convert.py`), checks fit (`plateshift/fit.py`) and writes a
+the colours (`plateshift/convert/`, one module per stage), checks fit (`plateshift/fit.py`) and writes a
 new zip.
 
 ## Building the apps

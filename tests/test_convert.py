@@ -1141,6 +1141,24 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(len(report.slots), 4)
         self.assertEqual(report.slots[3].sources, [4, 5, 6])
 
+class PackageTests(unittest.TestCase):
+    LAYERS = ["common", "archive", "planning", "plates", "mixes", "project", "tower", "settings", "conversion"]
+
+    def test_each_stage_only_uses_the_ones_below_it(self):
+        # no circles: a module importing one above it breaks as soon as either is loaded first
+        import ast
+
+        from plateshift import convert as package
+        folder = Path(package.__file__).parent
+        self.assertEqual(sorted(p.stem for p in folder.glob("*.py") if p.stem != "__init__"), sorted(self.LAYERS))
+        for name in self.LAYERS:
+            tree = ast.parse((folder / f"{name}.py").read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
+                    self.assertLess(self.LAYERS.index(node.module), self.LAYERS.index(name),
+                                    f"{name} imports {node.module}")
+
+
 if __name__ == "__main__":
     unittest.main()
 
