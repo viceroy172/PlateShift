@@ -1970,6 +1970,37 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: c["reading"] is not None)
         self.assertIn("reflection", str(c["summary"].cget("text")))
 
+    def test_calibration_step_two_with_a_card_made_elsewhere(self):
+        # the card made on the command line (or on another computer): step 2 has no card on
+        # record, so it asks for the card's file instead of ignoring the clicks
+        from test_calibration import TRUTH, photo, small_card
+        app = self.app
+        app.settings.pop("calibration_card", None)
+        card = small_card()
+        made = self.tmp / "PlateShift calibration card - Four.3mf"
+        made.write_bytes(b"PK")
+        Path(str(made) + ".card.json").write_text(json.dumps(card.to_json()), encoding="utf-8")
+        corners = [(120.0, 90.0), (520.0, 70.0), (560.0, 450.0), (90.0, 420.0)]
+        picture = self.tmp / "IMG_2042.png"
+        picture.write_bytes(photo(card, TRUTH, corners))
+        app.calibrate(step=2)
+        c = app.calib
+        c["open_photo"](picture)
+        c["click"](*corners[0])
+        self.assertIn("card", str(c["summary"].cget("text")).lower())   # says what's missing
+        self.assertEqual(c["corners"], [])
+        c["choose_card"](made)              # the card itself: its description is beside it
+        canvas = c["canvas"]
+        canvas.update()
+        for x, y in corners:                # clicked with the mouse, on the photo as shown
+            sx, sy = round(x * c["scale"]), round(y * c["scale"])
+            canvas.event_generate("<ButtonPress-1>", x=sx, y=sy)
+            canvas.event_generate("<ButtonRelease-1>", x=sx, y=sy)
+        self.assertEqual(len(c["corners"]), 4)
+        self.wait(lambda: c["reading"] is not None)
+        self.assertEqual(len(c["reading"].labs), 4)
+        self.assertIn("calibration_card", app.settings)        # remembered for next time
+
     def test_calibrate_from_options(self):
         app = self.app
         app.options()

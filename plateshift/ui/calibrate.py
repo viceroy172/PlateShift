@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import tkinter as tk
@@ -286,6 +287,14 @@ class Calibrate:
         name = ttk.Label(head, text="No photo yet", font=ui_font(10, "bold"))
         name.pack(side="left")
         ttk.Button(head, text="Choose photo…", command=lambda: choose()).pack(side="right")
+        which = ttk.Frame(left)
+        which.pack(fill="x", pady=(self.px(4), 0))
+        card_label = ttk.Label(which, text="", foreground=MUTED)
+        card_label.pack(side="left")
+        pick = tk.Label(which, text="Choose the card…", fg=PRIMARY, cursor="hand2", font=ui_font(9, "underline"),
+                        **({"bg": self.bg} if self.bg else {}))
+        pick.pack(side="left", padx=(self.px(8), 0))
+        pick.bind("<Button-1>", lambda e: choose_card())
         bw, bh = self.px(PHOTO_BOX[0]), self.px(PHOTO_BOX[1])
         canvas = tk.Canvas(left, width=bw, height=bh, bg="#7a7a7a", highlightthickness=1,
                            highlightbackground="#c8c8c8", cursor="crosshair")
@@ -304,10 +313,18 @@ class Calibrate:
         summary.pack(anchor="w", pady=(self.px(8), 0))
         ttk.Label(right, text="Call them").pack(anchor="w", pady=(self.px(8), 0))
         remembered = self.settings.get("calibration_card") or {}
-        card_json = remembered.get("card")
-        loaded = [ch.get("color", "") for ch in (card_json or {}).get("channels", [])]
-        c["name"] = tk.StringVar(value=f"My {', '.join(n.lower() for n in loaded)} "
-                                       f"({(card_json or {}).get('material', 'PLA')})" if loaded else "My colours")
+        c["card_json"] = remembered.get("card")
+        c["name"] = tk.StringVar()
+
+        def describe_card():
+            """the card line, and the colours' suggested name, for the card in hand"""
+            data = c["card_json"] or {}
+            loaded = [ch.get("color", "") for ch in data.get("channels", [])]
+            card_label.configure(text=f"Card: {', '.join(loaded)} ({data.get('material', 'PLA')})" if loaded
+                                 else "No card chosen")
+            c["name"].set(f"My {', '.join(n.lower() for n in loaded)} ({data.get('material', 'PLA')})"
+                          if loaded else "My colours")
+        describe_card()
         ttk.Entry(right, textvariable=c["name"], width=34).pack(anchor="w")
         ttk.Label(right, foreground=MUTED, wraplength=self.px(300), justify="left",
                   text="Colour prints then offer them first, for these filaments in these toolheads.").pack(
@@ -322,12 +339,43 @@ class Calibrate:
         c["save"].configure(state="disabled")
         c["save"].pack(side="right")
         ttk.Button(buttons, text="Cancel", command=win.destroy).pack(side="right", padx=(0, 6))
-        if not card_json:
-            canvas.create_text(bw / 2, bh / 2, fill="#ffffff", width=bw - 40, font=ui_font(10),
-                               text="Make the card in step 1 first: reading its photo needs to know what's on it.")
+        no_card = ("Choose the card this photo is of (Choose the card…, above): its description is saved "
+                   "beside the card's 3MF as .card.json. Or make the card in step 1.")
+        if not c["card_json"]:
+            canvas.create_text(bw / 2, bh / 2, fill="#ffffff", width=bw - 40, font=ui_font(10), text=no_card,
+                               tags="hint")
 
         def card() -> calibration.Card:
-            return calibration.Card.from_json(card_json)
+            return calibration.Card.from_json(c["card_json"])
+
+        def choose_card(path: Path | None = None):
+            if path is None:
+                picked = filedialog.askopenfilename(
+                    parent=win, title="The calibration card in the photo",
+                    filetypes=[("Calibration card", "*.3mf *.card.json"), ("All files", "*.*")])
+                if not picked:
+                    return
+                path = Path(picked)
+            path = Path(path)
+            described = path if path.name.endswith(".card.json") else Path(str(path) + ".card.json")
+            try:
+                data = json.loads(described.read_text(encoding="utf-8"))
+                calibration.Card.from_json(data)
+            except (OSError, ValueError, calibration.CalibrationError):
+                summary.configure(text=f"✗ {described.name} isn't beside it: choose the card's .card.json, "
+                                       "saved with the card when it was made.", fg=FAIL_COLOUR)
+                return
+            c["card_json"] = data
+            self.settings["calibration_card"] = {"card": data, "filaments": [""] * len(data.get("channels", []))}
+            save_settings(self.settings)
+            describe_card()
+            canvas.delete("hint")
+            if c["photo"] is None:
+                summary.configure(text="Choose the photo of the card.", fg=MUTED)
+            elif len(c["corners"]) == 4:
+                measure()
+            else:
+                summary.configure(text="Click the four dark corner marks.", fg=MUTED)
 
         def to_screen(x: float, y: float) -> tuple[float, float]:
             return x * c["scale"], y * c["scale"]
@@ -362,7 +410,8 @@ class Calibrate:
             name.configure(text=path.name)
             grid.delete("all")
             c["save"].configure(state="disabled")
-            summary.configure(text="Click the four dark corner marks.", fg=MUTED)
+            summary.configure(text="Click the four dark corner marks." if c["card_json"] else no_card,
+                              fg=MUTED if c["card_json"] else WARN_COLOUR)
 
         def choose():
             path = filedialog.askopenfilename(parent=win, title="The photo of the calibration card",
@@ -372,7 +421,10 @@ class Calibrate:
 
         def click(x: float, y: float):
             """a corner mark at x, y in the photo's own pixels"""
-            if c["photo"] is None or not card_json:
+            if c["photo"] is None:
+                return
+            if not c["card_json"]:
+                summary.configure(text=no_card, fg=WARN_COLOUR)
                 return
             if len(c["corners"]) < 4:
                 c["corners"].append((x, y))
@@ -483,4 +535,6 @@ class Calibrate:
             summary.configure(text=f"✓ Saved “{label}”: colour prints offer it for these filaments.", fg=OK_COLOUR)
         c["open_photo"] = open_photo
         c["click"] = click
+        c["choose_card"] = choose_card
+        c["canvas"] = canvas
         c["summary"] = summary
