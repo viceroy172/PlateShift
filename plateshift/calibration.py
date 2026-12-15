@@ -394,11 +394,13 @@ def measure(path: Path, corners, card: Card) -> Reading:
                     for x in (max(0.0, min(1.0, x)) for x in level))
         lab = srgb_to_lab(rgb)   # type: ignore[arg-type]
         labs.append(lab)
-        # a reflection: part of the swatch far brighter than the rest of it, or a coloured swatch
-        # brighter than the white
+        # a reflection: over a quarter of the swatch far brighter than the rest, enough to move
+        # its middle value (the printed lines' tiny glints aren't), or a coloured swatch
+        # clearly brighter than the white (a light yellow can come close to it)
         lum = sorted(_brightness(c) for c in corrected)
         middle = lum[len(lum) // 2]
-        if lum[-1] > middle * 1.25 + 0.03 or (card.recipes[i] != plain and lab[0] > WHITE_LAB[0] + 2):
+        bright = sum(1 for x in lum if x > middle * 1.25 + 0.03)
+        if bright > len(lum) // 4 or (card.recipes[i] != plain and lab[0] > WHITE_LAB[0] + 4):
             glare.append(i)
     # what the light was like: from the white border's fit
     sides = {"left": sum(lit(k, 0.0, 0.5) for k in range(3)), "right": sum(lit(k, 1.0, 0.5) for k in range(3)),

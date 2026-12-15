@@ -34,10 +34,11 @@ def to_byte(c: float) -> int:
 
 
 def photo(card: calibration.Card, truth: list, corners, size=(640, 520), cast=(0.92, 1.0, 1.12),
-          glare: int | None = None) -> bytes:
+          glare: int | None = None, glints: bool = False) -> bytes:
     """a made-up phone photo of the card: seen at an angle (corners: where its marks are in the
     picture), lit more from the right, with a colour cast. truth: each stack's real Lab colour.
-    glare: a swatch with a reflection across part of it"""
+    glare: a swatch with a reflection across part of it. glints: every swatch's printed
+    texture catching the light in tiny spots, as a real card's does"""
     w, h = size
     to_card = calibration.homography(corners, card.marker_centres())
     width, height = card.size_px
@@ -62,6 +63,8 @@ def photo(card: calibration.Card, truth: list, corners, size=(640, 520), cast=(0
                         base = colours[i]
                         if i == glare and u < (x0 + x1) / 2:
                             shine = 0.8     # the light's reflection, over half the swatch
+                        elif glints and (x * 7 + y * 13) % 47 == 0:
+                            shine = 0.6     # a glint off one printed line
                         break
             light = 0.6 + 0.4 * u / width       # brighter on the right
             if shine:
@@ -182,6 +185,23 @@ class PhotoTests(unittest.TestCase):
         reading = calibration.measure(shiny, self.corners, self.card)
         self.assertEqual(reading.glare, [2])
         self.assertIn("reflection", reading.summary())
+
+    def test_glints_off_the_texture_are_not_reflections(self):
+        # a real print's lines catch the light in tiny spots all over: the middle value
+        # ignores them, so they're no reason to retake the photo
+        textured = self.tmp / "textured.png"
+        textured.write_bytes(photo(self.card, TRUTH, self.corners, glints=True))
+        reading = calibration.measure(textured, self.corners, self.card)
+        self.assertEqual(reading.glare, [])
+        for got, want in zip(reading.labs, TRUTH, strict=True):
+            self.assertLess(delta_e76(got, want), 3.0)
+
+    def test_a_light_yellow_is_not_a_reflection(self):
+        # yellow filament can read as light as the white: that's its colour, not glare
+        light = [TRUTH[0], (97.5, -15.0, 70.0), TRUTH[2], TRUTH[3]]
+        picture = self.tmp / "yellow.png"
+        picture.write_bytes(photo(self.card, light, self.corners))
+        self.assertEqual(calibration.measure(picture, self.corners, self.card).glare, [])
 
     def test_becomes_a_colour_database(self):
         labs = calibration.read_photo(self.picture, self.corners, self.card)
