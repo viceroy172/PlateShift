@@ -2001,6 +2001,23 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(len(c["reading"].labs), 4)
         self.assertIn("calibration_card", app.settings)        # remembered for next time
 
+    def test_calibration_photo_of_another_card_is_not_saved(self):
+        from test_calibration import TRUTH, photo, small_card
+        app = self.app
+        card = small_card()
+        app.settings["calibration_card"] = {"card": card.to_json(), "filaments": ["", ""]}
+        corners = [(120.0, 90.0), (520.0, 70.0), (560.0, 450.0), (90.0, 420.0)]
+        picture = self.tmp / "old card.png"
+        picture.write_bytes(photo(card, [TRUTH[0], TRUTH[1], TRUTH[2], (50.0, 60.0, 45.0)], corners))
+        app.calibrate(step=2)
+        c = app.calib
+        c["open_photo"](picture)
+        for x, y in corners:
+            c["click"](x, y)
+        self.wait(lambda: c["reading"] is not None)
+        self.assertIn("another card", str(c["summary"].cget("text")))
+        self.assertNotEqual(str(c["save"].cget("state")), "normal")
+
     def test_calibrate_from_options(self):
         app = self.app
         app.options()

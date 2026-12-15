@@ -341,8 +341,11 @@ class Reading:
     brighter: str             # the side the light was brighter on: "left", "right", "top", "bottom" or ""
     brighter_by: float        # how much brighter, 0.3 = 30%
     cast: str                 # "warm", "cool" or "" (neutral)
+    mismatch: str = ""        # why the photo looks like another card's; "" when it fits
 
     def summary(self) -> str:
+        if self.mismatch:
+            return self.mismatch
         parts = []
         if self.brighter:
             parts.append(f"The light was {round(self.brighter_by * 100)}% brighter on the {self.brighter}")
@@ -439,7 +442,26 @@ def measure(path: Path, corners, card: Card) -> Reading:
         brighter, by = ("bottom" if sides["bottom"] > sides["top"] else "top"), down
     red_blue = lit(0, 0.5, 0.5) / lit(2, 0.5, 0.5)
     cast = "warm" if red_blue > 1.06 else "cool" if red_blue < 0.94 else ""
-    return Reading(labs, glare, brighter, by, cast)
+    return Reading(labs, glare, brighter, by, cast, _misfit(card, labs))
+
+
+MISFIT = 45.0    # ΔE: a filament's own swatches this far from its colour, nearer another's
+
+
+def _misfit(card: Card, labs) -> str:
+    """why the photo looks like another card's (a filament's all-of-it swatch measuring another
+    filament's colour), or "". The colours a printer reports are only near ones, so a filament
+    is only doubted when it measures far from its own and nearer another one's"""
+    wanted = [srgb_to_lab(_rgb(c.hex)) for c in card.channels]
+    for ch, channel in enumerate(card.channels):
+        got = labs[card.recipes.index(tuple([ch] * card.layers))]
+        own = delta_e76(got, wanted[ch])
+        if own > MISFIT and any(delta_e76(got, w) < own for k, w in enumerate(wanted) if k != ch):
+            seen = colour_name("#{:02X}{:02X}{:02X}".format(*lab_to_srgb(got)))
+            return (f"This looks like a photo of another card: {channel.colour.lower()} (toolhead {ch + 1}) "
+                    f"measures {seen.lower()}. Choose the photo of this card, or the card in this photo; "
+                    "nothing is saved from this one.")
+    return ""
 
 
 def save_colordb(card: Card, labs, path: Path, name: str = "") -> Path:

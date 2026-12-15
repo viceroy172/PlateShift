@@ -384,10 +384,14 @@ def _calibrate_read(args) -> int:
         return 2
     try:
         card = calibration.Card.from_json(json.loads(args.card.read_text(encoding="utf-8")))
-        labs = calibration.read_photo(args.photo, corners, card)
+        reading = calibration.measure(args.photo, corners, card)
     except (calibration.CalibrationError, OSError, ValueError) as exc:
         _err(exc)
         return 2
+    if reading.mismatch:
+        _err(reading.mismatch)
+        return 2
+    labs = reading.labs
     output = args.output or args.photo.with_name(f"{args.photo.stem} colours.json")
     calibration.save_colordb(card, labs, output, args.name)
     loaded = ",".join(c.colour.lower() for c in card.channels)

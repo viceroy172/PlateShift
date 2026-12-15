@@ -216,6 +216,18 @@ class PhotoTests(unittest.TestCase):
         picture.write_bytes(photo(self.card, light, self.corners))
         self.assertEqual(calibration.measure(picture, self.corners, self.card).glare, [])
 
+    def test_a_photo_of_another_card(self):
+        # the old red, yellow and blue card read as the new cyan, magenta and yellow one: its
+        # swatches measure the wrong colours, and saving them would give nonsense
+        wrong = [TRUTH[0], TRUTH[1], TRUTH[2], (50.0, 60.0, 45.0)]     # the blue stack prints red
+        picture = self.tmp / "other card.png"
+        picture.write_bytes(photo(self.card, wrong, self.corners))
+        reading = calibration.measure(picture, self.corners, self.card)
+        self.assertIn("blue", reading.mismatch.lower())
+        self.assertIn("red", reading.mismatch.lower())
+        self.assertIn("another card", reading.summary())
+        self.assertEqual(calibration.measure(self.picture, self.corners, self.card).mismatch, "")
+
     def test_becomes_a_colour_database(self):
         labs = calibration.read_photo(self.picture, self.corners, self.card)
         path = calibration.save_colordb(self.card, labs, self.tmp / "mine.json", name="My white and blue")
@@ -290,6 +302,16 @@ class CommandTests(unittest.TestCase):
                                     "--corners", "1,2 3,4 5,6")
         self.assertEqual(code, 2)
         self.assertIn("four", err)
+        # a photo of another card isn't saved
+        corners = [(120.0, 90.0), (520.0, 70.0), (560.0, 450.0), (90.0, 420.0)]
+        other = self.tmp / "other.png"
+        other.write_bytes(photo(small_card(), [TRUTH[0], TRUTH[1], TRUTH[2], (50.0, 60.0, 45.0)], corners))
+        out = self.tmp / "nope.json"
+        code, _, err = self.run_cli("calibrate", "read", str(other), "--card", str(card), "--corners",
+                                    " ".join(f"{x:g},{y:g}" for x, y in corners), "-o", str(out))
+        self.assertEqual(code, 2)
+        self.assertIn("another card", err)
+        self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

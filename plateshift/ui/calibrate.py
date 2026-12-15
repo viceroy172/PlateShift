@@ -506,9 +506,13 @@ class Calibrate:
                     grid.create_rectangle(col * step, row * step, (col + 1) * step - 1, (row + 1) * step - 1,
                                           fill=_hex(lab), outline="#e0115f" if glare else "",
                                           width=2 if glare else 0)
+                c["reading"] = reading
+                if reading.mismatch:
+                    summary.configure(text=f"✗ {reading.mismatch}", fg=FAIL_COLOUR)
+                    c["save"].configure(state="disabled")
+                    return
                 summary.configure(text=f"{len(reading.labs):,} swatches read. {reading.summary()}",
                                   fg=WARN_COLOUR if reading.glare else MUTED)
-                c["reading"] = reading
                 c["save"].configure(state="normal")
 
             def failed(exc):
