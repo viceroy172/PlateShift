@@ -228,6 +228,14 @@ class PhotoTests(unittest.TestCase):
         self.assertIn("another card", reading.summary())
         self.assertEqual(calibration.measure(self.picture, self.corners, self.card).mismatch, "")
 
+    def test_a_light_coloured_filament_is_not_another_card(self):
+        # a real cyan filament can be much lighter than the cyan the card was made for, and so
+        # about as far from it as from white: it's still clearly coloured, so it isn't "white"
+        card = calibration.make_card(["white", "cyan", "magenta", "yellow"], "PLA", layers=1)
+        measured = {0: (91.0, -1.0, 0.0), 1: (82.0, -29.0, -28.0), 2: (68.0, 67.0, -30.0), 3: (95.0, -17.0, 85.0)}
+        labs = [measured[recipe[0]] for recipe in card.recipes]
+        self.assertEqual(calibration._misfit(card, labs), "")
+
     def test_becomes_a_colour_database(self):
         labs = calibration.read_photo(self.picture, self.corners, self.card)
         path = calibration.save_colordb(self.card, labs, self.tmp / "mine.json", name="My white and blue")

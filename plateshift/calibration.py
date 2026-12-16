@@ -446,6 +446,19 @@ def measure(path: Path, corners, card: Card) -> Reading:
 
 
 MISFIT = 45.0    # ΔE: a filament's own swatches this far from its colour, nearer another's
+COLOURED = 25.0  # chroma: a swatch this colourful is no white or grey filament, however light
+NEUTRAL = 10.0   # chroma: a filament colour this grey is a white, grey or black one
+HUE_OFF = 60.0   # degrees: a coloured filament's swatches this far round from its colour's hue
+
+
+def _chroma(lab) -> float:
+    return math.hypot(lab[1], lab[2])
+
+
+def _hue_apart(a, b) -> float:
+    """how far apart two colours' hues are, in degrees (0 to 180)"""
+    turn = abs(math.degrees(math.atan2(a[2], a[1]) - math.atan2(b[2], b[1]))) % 360
+    return min(turn, 360 - turn)
 
 
 def _misfit(card: Card, labs) -> str:
@@ -456,7 +469,13 @@ def _misfit(card: Card, labs) -> str:
     for ch, channel in enumerate(card.channels):
         got = labs[card.recipes.index(tuple([ch] * card.layers))]
         own = delta_e76(got, wanted[ch])
-        if own > MISFIT and any(delta_e76(got, w) < own for k, w in enumerate(wanted) if k != ch):
+        if _chroma(got) > COLOURED and _chroma(wanted[ch]) >= NEUTRAL:
+            # a coloured filament can be far lighter or duller than its reported colour, but
+            # not another hue: cyan stays bluish-green, a red is no blue
+            wrong = _hue_apart(got, wanted[ch]) > HUE_OFF
+        else:
+            wrong = own > MISFIT and any(delta_e76(got, w) < own for k, w in enumerate(wanted) if k != ch)
+        if wrong:
             seen = colour_name("#{:02X}{:02X}{:02X}".format(*lab_to_srgb(got)))
             return (f"This looks like a photo of another card: {channel.colour.lower()} (toolhead {ch + 1}) "
                     f"measures {seen.lower()}. Choose the photo of this card, or the card in this photo; "
