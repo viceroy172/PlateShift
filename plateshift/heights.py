@@ -108,6 +108,38 @@ def _extruders(model_settings: str | None) -> tuple[dict[str, int], dict[tuple[s
     return objects, part_of, skip
 
 
+RANGES = "Metadata/layer_config_ranges.xml"
+PROFILE = "Metadata/layer_heights_profile.txt"
+_RANGE_OBJECT = re.compile(r'<object\s+id="(\d+)"\s*>(.*?)</object>', re.S)
+_RANGE = re.compile(r'<range\s+min_z="([^"]+)"\s+max_z="([^"]+)"\s*>(.*?)</range>', re.S)
+_RANGE_HEIGHT = re.compile(r'<option\s+opt_key="layer_height"\s*>([^<]+)</option>')
+_OBJECT_START = re.compile(r"<object\s+id=")
+
+
+def layer_ranges(xml: str | None) -> dict[int, list[tuple[float, float, float]]]:
+    """object id -> its height ranges with a layer height of their own: (from, to, height)"""
+    found: dict[int, list[tuple[float, float, float]]] = {}
+    for obj in _RANGE_OBJECT.finditer(xml or ""):
+        for low, high, body in _RANGE.findall(obj.group(2)):
+            h = _RANGE_HEIGHT.search(body)
+            if h and _is_number(low) and _is_number(high) and _is_number(h.group(1)) and float(h.group(1)) > 0:
+                found.setdefault(int(obj.group(1)), []).append((float(low), float(high), float(h.group(1))))
+    return found
+
+
+def simple_ranges(model_settings: str | None, entries: dict[str, str]) -> list[tuple[float, float, float]] | None:
+    """the layer ranges of a project's only object (a colour print's thicker base layers), when
+    they are the only own layer heights it has; None otherwise. entries: file name -> text"""
+    if PROFILE in entries or _OWN_LAYER_HEIGHT.search(model_settings or ""):
+        return None
+    if len(_OBJECT_START.findall(model_settings or "")) != 1:
+        return None
+    found = layer_ranges(entries.get(RANGES))
+    if len(found) != 1:
+        return None
+    return sorted(next(iter(found.values())))
+
+
 def own_layer_heights(model_settings: str | None, entries) -> bool:
     """true if some object has its own layer heights, so layers can't be worked out
     from the print profile alone"""
@@ -251,17 +283,19 @@ def swap_merge(plate_spans: dict[int, dict[int, Span]], used: list[int], toolhea
     return {f: t for t, group in enumerate(heads, start=1) for f in group}
 
 
-def layers(first: float, height: float, top: float) -> list[float]:
-    """the top of every layer up to top: first layer, then evenly spaced"""
+def layers(first: float, height: float, top: float, ranges=None) -> list[float]:
+    """the top of every layer up to top: first layer, then evenly spaced, or as thick as a
+    range (from, to, height) says inside it; a range's last layer ends where it does"""
     zs, z = [], first
     while z < top + height + EPS:
         zs.append(round(z, 4))
-        z += height
+        inside = next(((high, h) for low, high, h in ranges or () if low - EPS <= z < high - EPS), None)
+        z += min(inside[1], inside[0] - z) if inside else height
     return zs
 
 
 def pauses(plate_spans: dict[int, dict[int, Span]], toolhead_of: dict[int, int],
-           first: float, height: float) -> list[Pause]:
+           first: float, height: float, ranges=None) -> list[Pause]:
     """a pause before each filament that follows others on the same toolhead and
     never prints at the same height as them, on the first layer the toolhead is
     free. a pause happens at the start of its layer, before anything prints, so
@@ -270,9 +304,9 @@ def pauses(plate_spans: dict[int, dict[int, Span]], toolhead_of: dict[int, int],
     found = []
     for plate, spans_here in sorted(plate_spans.items()):
         top = max((s.high for s in spans_here.values()), default=0.0)
-        zs = layers(first, height, top)
+        zs = layers(first, height, top, ranges)
         # layer n prints what's around its middle
-        middles = [z - (height if n else first) / 2 for n, z in enumerate(zs)]
+        middles = [z - (z - zs[n - 1] if n else first) / 2 for n, z in enumerate(zs)]
         by_head: dict[int, list[int]] = {}
         for f in spans_here:
             by_head.setdefault(toolhead_of.get(f, f), []).append(f)

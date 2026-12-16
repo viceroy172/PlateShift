@@ -159,16 +159,20 @@ class _Conversion:
 
     def plan_pauses(self, plan: Plan, settings: dict, plate_of: dict) -> list:
         """where to pause to swap spools, worked out before the colours are renumbered"""
+        ranges = None
         if heights.own_layer_heights(self.model_settings, self.entries):
-            self.report.warnings.append("no pauses to swap filament: some objects have their own "
-                                        "layer heights")
-            return []
+            texts = {n: self.current(n) for n in (heights.RANGES, heights.PROFILE) if n in self.entries}
+            ranges = heights.simple_ranges(self.model_settings, texts)
+            if ranges is None:
+                self.report.warnings.append("no pauses to swap filament: some objects have their own "
+                                            "layer heights")
+                return []
         xml = self.current(CUSTOM_GCODE) if CUSTOM_GCODE in self.entries else None
         events = heights.layer_events(xml)
         toolhead_of = {f.index: h for f, h in zip(plan.filaments, plan.merge, strict=True)}
         first, height = _layer_heights(settings)
         spans = _spans(self.models, self.model_settings, plate_of, events, settings)
-        found = heights.pauses(spans, toolhead_of, first, height)
+        found = heights.pauses(spans, toolhead_of, first, height, ranges)
         self.report.pauses = found
         self.report.names = {f.index: f"{(f.name or '').split('@')[0].strip()} {_plain_colour(f.colour)}".strip()
                              for f in plan.filaments}

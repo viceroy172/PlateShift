@@ -28,10 +28,10 @@ class ColourPrintError(ConversionError):
 
 
 def check_printer(target, db: ColorDB) -> None:
-    """the printer has to hold every filament at once"""
-    needed = len(db.channels)
+    """the printer has to hold every filament at once (black behind the darks borrows a toolhead)"""
+    needed = len(db.channels) - len(db.shares)
     if target.toolheads < needed:
-        names = ", ".join(c.colour for c in db.channels)
+        names = ", ".join(c.colour for i, c in enumerate(db.channels) if i not in db.shares)
         raise ColourPrintError(
             f"A colour print needs {needed} filaments loaded at once ({names}); the {target.label} "
             f"prints {target.toolheads}. Choose a printer with {needed} toolheads or slots.")
@@ -43,17 +43,56 @@ def heads_for(db: ColorDB, loaded: list[str]) -> list[int]:
     names = [n.strip().lower() for n in loaded]
     heads = []
     missing = []
-    for channel in db.channels:
+    for i, channel in enumerate(db.channels):
         want = channel.colour.strip().lower()
-        if want in names:
+        if i in db.shares:
+            heads.append(0)          # filled in below: the toolhead it borrows
+        elif want in names:
             heads.append(names.index(want) + 1)
         else:
             missing.append(channel.colour)
     if missing:
+        needs = ", ".join(c.colour for i, c in enumerate(db.channels) if i not in db.shares)
         raise ColourPrintError(
             f"{', '.join(missing)} isn't loaded: the {db.name} colours need "
-            f"{', '.join(c.colour for c in db.channels)}; loaded: {', '.join(n.strip() for n in loaded)}.")
+            f"{needs}; loaded: {', '.join(n.strip() for n in loaded)}.")
+    for borrower, lender in db.shares.items():
+        heads[borrower] = heads[lender]
     return heads
+
+
+def default_heads(db: ColorDB) -> list[int]:
+    """the toolheads in the set's own order, a borrowing channel on its lender's"""
+    own = [i for i in range(len(db.channels)) if i not in db.shares]
+    heads = [0] * len(db.channels)
+    for n, i in enumerate(own, start=1):
+        heads[i] = n
+    for borrower, lender in db.shares.items():
+        heads[borrower] = heads[lender]
+    return heads
+
+
+def source_heads(db: ColorDB, heads: list[int]) -> list[int]:
+    """the filament number of each channel in the project before conversion: a channel sharing
+    a toolhead is a filament of its own there (after the others), so it can be swapped in"""
+    numbers = list(heads)
+    extra = max((h for i, h in enumerate(heads) if i not in db.shares), default=0)
+    for borrower in sorted(db.shares):
+        extra += 1
+        numbers[borrower] = extra
+    return numbers
+
+
+def merge_for(db: ColorDB, heads: list[int]) -> list[int] | None:
+    """the toolhead for each of the project's filaments, for the conversion; None when no
+    channel shares a toolhead (the project's own numbering is the toolheads then)"""
+    if not db.shares:
+        return None
+    numbers = source_heads(db, heads)
+    merge = list(range(1, max(numbers) + 1))
+    for number, head in zip(numbers, heads, strict=True):
+        merge[number - 1] = head
+    return merge
 
 
 # --- the mesh -----------------------------------------------------------------
@@ -128,17 +167,20 @@ def surface(cells: set[tuple[int, int, int]]) -> tuple[list[tuple[int, int, int]
 PARALLEL_FROM = 20_000   # pixels: a picture this big is built on several cores
 
 
-def _part_cells(key: str | int, recipes, width: int, height: int, base: int, colour_layers: int) -> set:
-    """one part's cubes (x, y, layer): the base's, or one filament's; y counts up from the
-    picture's bottom row"""
+def _part_cells(key, recipes, width: int, height: int, base: int, colour_layers: int,
+                bases=None, base_channel: int = 0) -> set:
+    """one part's cubes (x, y, layer): a base's (key ("base", channel)), or one filament's; y
+    counts up from the picture's bottom row"""
     top = base + colour_layers - 1
     cells: set = set()
     for n, recipe in enumerate(recipes):
         if recipe is None:
             continue
         x, y = n % width, height - 1 - n // width
-        if key == "base":
-            cells.update((x, y, z) for z in range(base))
+        if isinstance(key, tuple):
+            under = bases[n] if bases is not None and bases[n] is not None else base_channel
+            if under == key[1]:
+                cells.update((x, y, z) for z in range(base))
         else:
             cells.update((x, y, top - i) for i, channel in enumerate(recipe) if channel == key)
     return cells
@@ -146,8 +188,8 @@ def _part_cells(key: str | int, recipes, width: int, height: int, base: int, col
 
 def _part_mesh(job) -> str:
     """one part's mesh, as 3MF: in a process of its own when built on several cores"""
-    key, number, recipes, width, height, base, colour_layers, pixel, layer, shift = job
-    cells = _part_cells(key, recipes, width, height, base, colour_layers)
+    key, number, recipes, width, height, base, colour_layers, pixel, layer, shift, bases, base_channel = job
+    cells = _part_cells(key, recipes, width, height, base, colour_layers, bases, base_channel)
     return _mesh_xml(number, cells, pixel, layer, base, shift) if cells else ""
 
 
@@ -231,26 +273,34 @@ def build(rmap: RecipeMap, db: ColorDB, path: Path, pixel: float | None = None,
     """write the project: one object, a part per filament used and one for the base.
     heads: the toolhead (from 1) for each of the database's colours; in its order if not given.
     workers: processes to build the parts in (a big picture: all the cores; a small one: 1)"""
-    heads = heads or [i + 1 for i in range(len(db.channels))]
+    heads = source_heads(db, heads or default_heads(db))
     cx, cy = centre or (BED / 2, BED / 2)   # where it sits on the bed
     pixel = pixel or db.line_width
     layer = db.layer_height
     name = escape(name)
     shift = (rmap.width * pixel / 2, rmap.height * pixel / 2)
     used = {channel for recipe in rmap.recipes if recipe is not None for channel in recipe}
-    order: list[str | int] = ["base"] + [c for c in range(len(db.channels)) if c in used]
+    backings = sorted({db.base_channel} | {b for b in (rmap.bases or []) if b is not None},
+                      key=lambda c: (c != db.base_channel, c))
+    order: list = [("base", c) for c in backings] + [c for c in range(len(db.channels)) if c in used]
     if workers is None:
         workers = None if len(rmap.recipes) >= PARALLEL_FROM else 1
     built = workers_.map_all(_part_mesh, [(key, number, rmap.recipes, rmap.width, rmap.height, db.base_layers,
-                                           db.colour_layers, pixel, layer, shift)
+                                           db.colour_layers, pixel, layer, shift, rmap.bases, db.base_channel)
                                           for number, key in enumerate(order, start=1)], workers)
     meshes, settings_parts, components = [], [], []
     for number, (key, mesh) in enumerate(zip(order, built, strict=True), start=1):
         if not mesh:
             continue
-        channel = db.base_channel if isinstance(key, str) else key
+        channel = key[1] if isinstance(key, tuple) else key
         info = db.channels[channel]
-        label = escape(("Base" if key == "base" else info.colour) + (f" - {info.material}" if info.material else ""))
+        if not isinstance(key, tuple):
+            what = info.colour
+        elif channel == db.base_channel:
+            what = "Base"
+        else:
+            what = f"Base, {info.colour.lower()}"
+        label = escape(what + (f" - {info.material}" if info.material else ""))
         meshes.append(mesh)
         components.append(f'    <component p:path="/{OBJECTS}" objectid="{number}" '
                           'transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n')

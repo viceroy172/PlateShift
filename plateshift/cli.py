@@ -126,6 +126,9 @@ def build_parser() -> argparse.ArgumentParser:
     col.add_argument("--loaded", metavar="WHITE,RED,...",
                      help="the colours loaded, toolhead 1 first, e.g. white,red,yellow,blue: each colour is "
                           "printed from the toolhead holding it (default: toolheads in the database's order)")
+    col.add_argument("--black-db", type=Path, metavar="FILE.json",
+                     help="your colours measured on black (calibrate card --backing black): darks get black "
+                          "behind them, printed first in the toolhead it shares and swapped at a pause")
     col.add_argument("--dither", action="store_true",
                      help="mix neighbouring colours for smoother shades (best for photos)")
     col.add_argument("-p", "--printer", default="c5p", choices=sorted(BY_KEY),
@@ -144,6 +147,10 @@ def build_parser() -> argparse.ArgumentParser:
                       help="the colours loaded, toolhead 1 first, e.g. white,red,yellow,blue (one must be white); "
                            "a colour the printer reports can be given as #RRGGBB instead of a name")
     card.add_argument("--material", default="PLA", help="PLA or PETG (default: PLA)")
+    card.add_argument("--backing", metavar="BLACK",
+                      help="print the swatches on this colour instead of white (black: for dark colour prints)")
+    card.add_argument("--backing-on", metavar="YELLOW",
+                      help="the loaded colour whose toolhead holds the backing first; a pause swaps it back")
     card.add_argument("--layers", type=int, default=5, help=argparse.SUPPRESS)   # small cards, for tests
     card.add_argument("-p", "--printer", default="c5p", choices=sorted(BY_KEY), help="target printer (default: c5p)")
     card.add_argument("-o", "--output", type=Path, help="output file (default: in this folder)")
@@ -317,8 +324,10 @@ def _convert(args, target, lib) -> int:
 def _colourprint(args, target, lib) -> int:
     try:
         db = colordb.load(colordb.find(args.db, args.brand, args.material))
+        if args.black_db:
+            db = colordb.combine(db, colordb.load(args.black_db))
         colourprint.check_printer(target, db)
-        heads = colourprint.heads_for(db, args.loaded.split(",")) if args.loaded else None
+        heads = colourprint.heads_for(db, args.loaded.split(",")) if args.loaded else colourprint.default_heads(db)
         pixel = args.pixel_mm or db.line_width
         picture = colourmatch.load_for_print(args.image, args.width_mm, pixel)
     except (colordb.ColorDBError, colourprint.ColourPrintError, colourmatch.ImageError, ValueError) as exc:
@@ -332,15 +341,20 @@ def _colourprint(args, target, lib) -> int:
           f"{db.name} ({'dithered' if args.dither else 'nearest colour'})")
     recipes = colourmatch.match(picture, db, dither=args.dither)
     word = target.slot_word.lower()
-    order = heads or [n + 1 for n in range(len(db.channels))]
-    for head, channel in sorted(zip(order, db.channels), key=lambda pair: pair[0]):
-        print(f"  {word} {head}: {channel.colour} {channel.material}".rstrip())
+    for i, (head, channel) in sorted(enumerate(zip(heads, db.channels)), key=lambda pair: (pair[1][0], pair[0])):
+        if i in db.shares:
+            continue
+        borrowers = [db.channels[b] for b, lender in db.shares.items() if lender == i]
+        first = "".join(f"{b.colour} {b.material}".rstrip() + " first, then " for b in borrowers)
+        print(f"  {word} {head}: {first}{channel.colour} {channel.material}".rstrip())
     named = args.image.with_name(f"{args.image.stem} - colour print.3mf")
     output = args.output or default_output(named, target)
     output = output if args.overwrite else unique_output(output)
+    merge = colourprint.merge_for(db, heads)
+    options = ConvertOptions(merge=merge, pause_swaps=True) if merge else ConvertOptions()
     with tempfile.TemporaryDirectory(prefix="plateshift-colour-") as tmp:
         source = colourprint.build(recipes, db, Path(tmp) / named.name, pixel, name=args.image.stem, heads=heads)
-        job = pipeline.Job(target, lib, ConvertOptions(), outputs={source: output}, overwrite=True,
+        job = pipeline.Job(target, lib, options, outputs={source: output}, overwrite=True,
                            tester=tester)
         results = pipeline.run_file(source, job, _Printed(args))
     return 0 if all(r.ok for r in results) else 1
@@ -348,7 +362,8 @@ def _colourprint(args, target, lib) -> int:
 
 def _calibrate_card(args, target, lib) -> int:
     try:
-        card = calibration.make_card(args.loaded.split(","), args.material, layers=args.layers)
+        card = calibration.make_card(args.loaded.split(","), args.material, layers=args.layers,
+                                     backing=args.backing, backing_on=args.backing_on)
     except calibration.CalibrationError as exc:
         _err(exc)
         return 2
@@ -363,7 +378,8 @@ def _calibrate_card(args, target, lib) -> int:
     print(f"Calibration card: {len(card.recipes)} swatches, {w:.0f} x {h:.0f} mm")
     word = target.slot_word.lower()
     for n, channel in enumerate(card.channels, start=1):
-        print(f"  {word} {n}: {channel.colour}")
+        first = f"{card.backing.colour} first (behind the swatches), then " if card.backing_on == n - 1 else ""
+        print(f"  {word} {n}: {first}{channel.colour}")
     results = calibration.make_card_file(card, target, lib, output, tester=tester, events=_Printed(args))
     if not all(r.ok for r in results):
         return 1

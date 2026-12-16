@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import colourprint
+from . import colordb, colourprint
 from .colordb import DEFAULT_HEX, Channel, ColorDB, Entry
 from .colour import delta_e76, lab_to_srgb, srgb_to_lab
 from .colourmatch import RecipeMap
@@ -71,6 +71,10 @@ class Card:
     base_channel: int = 0
     layout: Layout = field(default_factory=Layout)
     material: str = "PLA"
+    # black behind every swatch, printed first in another filament's toolhead (backing_on),
+    # which a pause swaps back before the colour layers. None: the white base as usual
+    backing: Channel | None = None
+    backing_on: int | None = None
 
     def __post_init__(self):
         self.recipes = recipes(len(self.channels), self.layers)
@@ -117,22 +121,34 @@ class Card:
         return any(abs(u - x) < half and abs(v - y) < half
                    for x, y in [*self.marker_centres(), self.notch_centre()])
 
+    @property
+    def palette(self) -> list[Channel]:
+        """the filaments in the card's file: the loaded ones, then the backing"""
+        return [*self.channels, self.backing] if self.backing else list(self.channels)
+
+    @property
+    def shares(self) -> dict[int, int]:
+        return {len(self.channels): self.backing_on} if self.backing and self.backing_on is not None else {}
+
     def recipe_map(self) -> RecipeMap:
         """the card as a picture of stacks: white everywhere, swatches and marks on it"""
         w, h = self.size_px
         white = tuple([self.base_channel] * self.layers)
         dark = tuple([self.dark_channel] * self.layers)
         cells: list = [white] * (w * h)
+        bases: list = [None] * (w * h)
+        behind = len(self.channels) if self.backing else None
         for i, recipe in enumerate(self.recipes):
             x0, y0, x1, y1 = (int(n) for n in self.tile_box(i))
             for y in range(y0, y1):
                 cells[y * w + x0:y * w + x1] = [recipe] * (x1 - x0)
+                bases[y * w + x0:y * w + x1] = [behind] * (x1 - x0)
         half = self.layout.marker // 2
         for cx, cy in [*self.marker_centres(), self.notch_centre()]:
             for y in range(int(cy) - half, int(cy) + half):
                 for x in range(int(cx) - half, int(cx) + half):
                     cells[y * w + x] = dark
-        return RecipeMap(w, h, cells, [(50.0, 0.0, 0.0)] * (w * h))
+        return RecipeMap(w, h, cells, [(50.0, 0.0, 0.0)] * (w * h), bases if self.backing else None)
 
     def to_json(self) -> dict:
         lay = self.layout
@@ -141,15 +157,24 @@ class Card:
                 "layers": self.layers, "base_layers": self.base_layers, "layer_height_mm": self.layer_height,
                 "base_channel_idx": self.base_channel,
                 "layout": {"pixel_mm": lay.pixel_mm, "tile": lay.tile, "gap": lay.gap, "border": lay.border,
-                           "marker": lay.marker}}
+                           "marker": lay.marker},
+                **({"backing": {"color": self.backing.colour, "material": self.backing.material,
+                                "hex_color": self.backing.hex, "on_channel_idx": self.backing_on}}
+                   if self.backing else {})}
 
     @classmethod
     def from_json(cls, data: dict) -> Card:
         try:
             channels = [Channel(str(c["color"]), str(c.get("material", "")), str(c["hex_color"]))
                         for c in data["channels"]]
+            back = data.get("backing")
+            backing = Channel(str(back["color"]), str(back.get("material", "")), str(back["hex_color"])) if back else None
+            on = int(back["on_channel_idx"]) if back else None
+            if on is not None and not 0 <= on < len(channels):
+                raise ValueError("the backing's toolhead is outside the card's filaments")
             return cls(channels, int(data["layers"]), int(data["base_layers"]), float(data["layer_height_mm"]),
-                       int(data["base_channel_idx"]), Layout(**data["layout"]), str(data.get("material", "PLA")))
+                       int(data["base_channel_idx"]), Layout(**data["layout"]), str(data.get("material", "PLA")),
+                       backing, on)
         except (KeyError, TypeError, ValueError) as exc:
             raise CalibrationError(f"not a calibration card's description ({exc})") from None
 
@@ -170,7 +195,8 @@ def colour_name(colour: str) -> str:
 
 
 def make_card(loaded: list[str], material: str = "PLA", layers: int = 5,
-              colours: list[str | None] | None = None) -> Card:
+              colours: list[str | None] | None = None, backing: str | None = None,
+              backing_on: str | None = None) -> Card:
     """a card for the filaments loaded, toolhead 1 first: each a name ("white", "red", ...) or the
     colour a printer reports (#RRGGBB). colours: the reported colour per toolhead, where known.
     The card's file then holds the printer's own colours, so sending maps it exactly"""
@@ -190,14 +216,30 @@ def make_card(loaded: list[str], material: str = "PLA", layers: int = 5,
                                "and the photo is measured against it.")
     channels = [Channel(n, material, h) for n, h in zip(names, hexes, strict=True)]
     base = [n.lower() for n in names].index("white")
-    return Card(channels, layers=layers, base_channel=base, material=material)
+    back, on = None, None
+    if backing:
+        lowered = [n.lower() for n in names]
+        if not backing_on or backing_on.strip().lower() not in lowered or backing_on.strip().lower() == "white":
+            raise CalibrationError(f"Say which toolhead holds the {backing.lower()} for the bottom layers: one of "
+                                   f"{', '.join(n for n in names if n.lower() != 'white')}. White can't, "
+                                   "the card's border needs it.")
+        on = lowered.index(backing_on.strip().lower())
+        hex_ = backing.upper() if _HEX.fullmatch(backing.strip()) else DEFAULT_HEX.get(backing.strip().lower(),
+                                                                                         "#000000")
+        name = colour_name(hex_) if backing.startswith("#") else backing.strip().title()
+        back = Channel(name, material, hex_)
+    return Card(channels, layers=layers, base_channel=base, material=material, backing=back, backing_on=on)
+
+
+def _card_db(card: Card) -> ColorDB:
+    return ColorDB(f"Calibration card ({', '.join(c.colour for c in card.palette)})", card.palette,
+                   [Entry(WHITE_LAB, tuple([card.base_channel] * card.layers))], card.layers, card.base_layers,
+                   card.base_channel, card.layer_height, card.layout.pixel_mm, shares=card.shares)
 
 
 def build_card(card: Card, path: Path) -> Path:
     """the card as a project to convert and print, with its description beside it"""
-    db = ColorDB(f"Calibration card ({', '.join(c.colour for c in card.channels)})", card.channels,
-                 [Entry(WHITE_LAB, tuple([card.base_channel] * card.layers))], card.layers, card.base_layers,
-                 card.base_channel, card.layer_height, card.layout.pixel_mm)
+    db = _card_db(card)
     width = card.size_mm[0]
     path = colourprint.build(card.recipe_map(), db, Path(path), pixel=card.layout.pixel_mm, name="Calibration card",
                              centre=(colourprint.BED - BED_EDGE - width / 2, colourprint.BED / 2))
@@ -215,7 +257,10 @@ def make_card_file(card: Card, target, lib, output: Path, tester=None, events=No
     output = Path(output)
     with tempfile.TemporaryDirectory(prefix="plateshift-card-") as tmp:
         source = build_card(card, Path(tmp) / output.name)
-        job = pipeline.Job(target, lib, ConvertOptions(), outputs={source: output}, overwrite=True, tester=tester,
+        db = _card_db(card)
+        merge = colourprint.merge_for(db, colourprint.default_heads(db))
+        options = ConvertOptions(merge=merge, pause_swaps=True) if merge else ConvertOptions()
+        job = pipeline.Job(target, lib, options, outputs={source: output}, overwrite=True, tester=tester,
                            keep=keep)
         results = pipeline.run_file(source, job, events)
     if all(r.converted for r in results):
@@ -469,6 +514,8 @@ def _misfit(card: Card, labs) -> str:
     for ch, channel in enumerate(card.channels):
         got = labs[card.recipes.index(tuple([ch] * card.layers))]
         own = delta_e76(got, wanted[ch])
+        if card.backing and not (_chroma(got) > COLOURED and _chroma(wanted[ch]) >= NEUTRAL):
+            continue    # over black a white reads grey and a colour dark: only its hue says much
         if _chroma(got) > COLOURED and _chroma(wanted[ch]) >= NEUTRAL:
             # a coloured filament can be far lighter or duller than its reported colour, but
             # not another hue: cyan stays bluish-green, a red is no blue
@@ -485,15 +532,10 @@ def _misfit(card: Card, labs) -> str:
 
 def save_colordb(card: Card, labs, path: Path, name: str = "") -> Path:
     """the measured colours as a colour database, in the same form as the bundled ones"""
-    data = {
-        "name": name or "My " + ", ".join(c.colour.lower() for c in card.channels),
-        "made_by": "PlateShift calibration",
-        "max_color_layers": card.layers, "base_layers": card.base_layers, "base_channel_idx": card.base_channel,
-        "layer_height_mm": card.layer_height, "line_width_mm": card.layout.pixel_mm, "layer_order": "Top2Bottom",
-        "palette": [{"color": c.colour, "material": c.material, "hex_color": c.hex} for c in card.channels],
-        "entries": [{"lab": [round(x, 3) for x in lab], "recipe": list(recipe)}
-                    for lab, recipe in zip(labs, card.recipes, strict=True)],
-    }
-    path = Path(path)
-    path.write_text(json.dumps(data), encoding="utf-8")
-    return path
+    behind = len(card.channels) if card.backing else None
+    on = f" on {card.backing.colour.lower()}" if card.backing else ""
+    db = ColorDB(name or "My " + ", ".join(c.colour.lower() for c in card.channels) + on, card.palette,
+                 [Entry(tuple(lab), recipe, behind) for lab, recipe in zip(labs, card.recipes, strict=True)],
+                 card.layers, card.base_layers, card.base_channel, card.layer_height, card.layout.pixel_mm,
+                 shares=card.shares)
+    return colordb.save(db, path)

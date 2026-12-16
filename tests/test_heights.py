@@ -74,6 +74,33 @@ class PlanTests(unittest.TestCase):
         # layer 2.2 is the first whose middle (2.1) is above filament 1's top
         self.assertEqual([(p.z, p.toolhead, p.old, p.new) for p in found], [(2.2, 1, 1, 2), (4.2, 1, 2, 4)])
 
+    def test_layers_with_a_range_of_thicker_ones(self):
+        # a colour print's base: 0.2 mm layers to 0.8 mm, then the profile's 0.08 mm
+        zs = heights.layers(0.2, 0.08, 1.2, ranges=[(0.0, 0.8, 0.2)])
+        self.assertEqual(zs[:6], [0.2, 0.4, 0.6, 0.8, 0.88, 0.96])
+        self.assertEqual(heights.layers(0.2, 0.2, 1.0), [0.2, 0.4, 0.6, 0.8, 1.0, 1.2])
+        # a thin first layer: the range's last layer is cut short to end where the range does
+        self.assertEqual(heights.layers(0.08, 0.08, 1.0, ranges=[(0.0, 0.8, 0.2)])[:6],
+                         [0.08, 0.28, 0.48, 0.68, 0.8, 0.88])
+
+    def test_pause_after_a_thicker_base(self):
+        spans = {0: {5: Span(0.0, 0.8), 4: Span(0.8, 1.2), 1: Span(0.0, 1.2)}}
+        found = heights.pauses(spans, {5: 4, 4: 4, 1: 1}, first=0.2, height=0.08, ranges=[(0.0, 0.8, 0.2)])
+        self.assertEqual([(p.z, p.toolhead, p.old, p.new) for p in found], [(0.88, 4, 5, 4)])
+
+    def test_reading_one_objects_layer_ranges(self):
+        xml = ('<?xml version="1.0"?><objects><object id="1"><range min_z="0" max_z="0.8">'
+               '<option opt_key="extruder">0</option><option opt_key="layer_height">0.2</option>'
+               '</range></object></objects>')
+        self.assertEqual(heights.layer_ranges(xml), {1: [(0.0, 0.8, 0.2)]})
+        one = '<config><object id="3"><metadata key="name" value="a"/></object></config>'
+        two = one + '<config><object id="4"></object></config>'
+        self.assertEqual(heights.simple_ranges(one, {"Metadata/layer_config_ranges.xml": xml}),
+                         [(0.0, 0.8, 0.2)])
+        self.assertIsNone(heights.simple_ranges(two, {"Metadata/layer_config_ranges.xml": xml}))
+        self.assertIsNone(heights.simple_ranges(one, {"Metadata/layer_config_ranges.xml": xml,
+                                                      "Metadata/layer_heights_profile.txt": "x"}))
+
     def test_no_pause_where_colours_overlap(self):
         # 3 prints the whole height beside 1 and 2, so that toolhead just merges them
         self.assertEqual(heights.pauses(self.spans, {1: 1, 2: 1, 3: 1, 4: 2}, 0.2, 0.2), [])

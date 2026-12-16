@@ -41,6 +41,7 @@ class Channel:
 class Entry:
     lab: tuple[float, float, float]
     recipe: tuple[int, ...]    # a channel per colour layer, the top (seen) one first
+    base: int | None = None    # the channel the base under it is printed in; None: the set's base channel
 
 
 @dataclass
@@ -54,6 +55,9 @@ class ColorDB:
     layer_height: float
     line_width: float
     path: Path | None = None
+    # channel -> the channel whose toolhead it borrows: it prints first (the black behind the
+    # darks, in yellow's toolhead) and a pause swaps the spools before the other one prints
+    shares: dict[int, int] = field(default_factory=dict)
     _by_l: list[Entry] = field(default_factory=list, repr=False)
     _l: list[float] = field(default_factory=list, repr=False)
 
@@ -104,19 +108,56 @@ def load(path: Path) -> ColorDB:
             if len(recipe) != layers or not all(0 <= c < len(channels) for c in recipe):
                 raise ValueError(f"a recipe doesn't fit the palette: {list(recipe)}")
             lab = e["lab"]
-            entries.append(Entry((float(lab[0]), float(lab[1]), float(lab[2])), recipe[::-1] if flip else recipe))
+            base = e.get("base")
+            if base is not None and not 0 <= int(base) < len(channels):
+                raise ValueError(f"a base outside the palette: {base}")
+            entries.append(Entry((float(lab[0]), float(lab[1]), float(lab[2])), recipe[::-1] if flip else recipe,
+                                 None if base is None else int(base)))
         if not channels or not entries:
             raise ValueError("no palette or no entries")
         base = int(raw.get("base_channel_idx", 0))
         if not 0 <= base < len(channels):
             raise ValueError("base_channel_idx is outside the palette")
+        shares = {int(k): int(v) for k, v in (raw.get("shares_toolhead") or {}).items()}
+        if any(not (0 <= k < len(channels) and 0 <= v < len(channels)) or k == v for k, v in shares.items()):
+            raise ValueError("shares_toolhead names a channel outside the palette")
         return ColorDB(str(raw.get("name", path.stem)), channels, entries, layers,
                        int(raw.get("base_layers", 0)), base, float(raw.get("layer_height_mm", 0.08)),
-                       float(raw.get("line_width_mm", 0.42)), path)
+                       float(raw.get("line_width_mm", 0.42)), path, shares)
     except OSError as exc:
         raise ColorDBError(f"Can't read the colour database {path.name}: {exc}") from None
     except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         raise ColorDBError(f"{path.name} isn't a colour database PlateShift can use ({exc})") from None
+
+
+def save(db: ColorDB, path: Path) -> Path:
+    """a colour database file, in the same form as the bundled ones"""
+    data = {
+        "name": db.name, "made_by": "PlateShift calibration",
+        "max_color_layers": db.colour_layers, "base_layers": db.base_layers, "base_channel_idx": db.base_channel,
+        "layer_height_mm": db.layer_height, "line_width_mm": db.line_width, "layer_order": "Top2Bottom",
+        "palette": [{"color": c.colour, "material": c.material, "hex_color": c.hex} for c in db.channels],
+        "entries": [{"lab": [round(x, 3) for x in e.lab], "recipe": list(e.recipe),
+                     **({} if e.base is None else {"base": e.base})} for e in db.entries],
+    }
+    if db.shares:
+        data["shares_toolhead"] = {str(k): v for k, v in db.shares.items()}
+    path = Path(path)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def combine(white: ColorDB, black: ColorDB) -> ColorDB:
+    """a set measured on white and one measured on black, for the same filaments: each pixel
+    then gets whichever backing comes closer"""
+    names = [c.colour.lower() for c in white.channels]
+    if ([c.colour.lower() for c in black.channels[:len(names)]] != names
+            or (white.colour_layers, white.layer_height) != (black.colour_layers, black.layer_height)):
+        raise ColorDBError(f"{white.name} and {black.name} aren't for the same filaments in the same layers, "
+                           "so they can't be used together.")
+    return ColorDB(f"{white.name} + {black.name}", list(black.channels), [*white.entries, *black.entries],
+                   white.colour_layers, white.base_layers, white.base_channel, white.layer_height,
+                   white.line_width, None, dict(black.shares))
 
 
 def _hex(palette_entry: dict, index: int) -> str:

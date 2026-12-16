@@ -33,6 +33,9 @@ class RecipeMap:
     height: int
     recipes: list[tuple[int, ...] | None]          # per pixel: channel per colour layer, top first
     labs: list[tuple[float, float, float] | None]  # the colour each prints as
+    # per pixel: the channel behind it (black under the darks), None: the set's base. None
+    # throughout when the set has only the one base
+    bases: list[int | None] | None = None
 
     def preview(self) -> list[Pixel]:
         """what the print should look like, pixel by pixel"""
@@ -149,7 +152,7 @@ def _nearest_of(job) -> list[tuple]:
     found = []
     for colour in colours:
         entry = db.nearest(srgb_to_lab(colour))
-        found.append((entry.recipe, entry.lab))
+        found.append((entry.recipe, entry.lab, entry.base))
     return found
 
 
@@ -172,18 +175,26 @@ def match(picture: Picture, db, dither: bool = False, strength: float = 0.8, wor
             found.update(zip(chunk, hits))
     recipes: list = []
     labs: list = []
+    bases: list = []
     for pixel in picture.pixels:
         if pixel is None:
             recipes.append(None)
             labs.append(None)
+            bases.append(None)
             continue
         hit = found.get(pixel)
         if hit is None:
             entry = db.nearest(srgb_to_lab(pixel))
-            hit = found[pixel] = (entry.recipe, entry.lab)
+            hit = found[pixel] = (entry.recipe, entry.lab, entry.base)
         recipes.append(hit[0])
         labs.append(hit[1])
-    return RecipeMap(picture.width, picture.height, recipes, labs)
+        bases.append(hit[2])
+    return RecipeMap(picture.width, picture.height, recipes, labs, bases if _backed(db) else None)
+
+
+def _backed(db) -> bool:
+    """whether some of the set's stacks have a base of their own (black behind the darks)"""
+    return any(getattr(e, "base", None) is not None for e in db.entries)
 
 
 def _dithered(picture: Picture, db, strength: float) -> RecipeMap:
@@ -194,6 +205,7 @@ def _dithered(picture: Picture, db, strength: float) -> RecipeMap:
     w, h = picture.width, picture.height
     recipes: list = [None] * (w * h)
     labs: list = [None] * (w * h)
+    bases: list = [None] * (w * h)
     here = [[0.0, 0.0, 0.0] for _ in range(w)]
     for y in range(h):
         below = [[0.0, 0.0, 0.0] for _ in range(w)]
@@ -204,7 +216,7 @@ def _dithered(picture: Picture, db, strength: float) -> RecipeMap:
             lab = srgb_to_lab(pixel)
             e = here[x]
             entry = db.nearest((lab[0] + e[0] * strength, lab[1] + e[1] * strength, lab[2] + e[2] * strength))
-            recipes[y * w + x], labs[y * w + x] = entry.recipe, entry.lab
+            recipes[y * w + x], labs[y * w + x], bases[y * w + x] = entry.recipe, entry.lab, entry.base
             miss = [lab[i] - entry.lab[i] for i in range(3)]
             for dx, row, share in ((1, here, 7 / 16), (-1, below, 3 / 16), (0, below, 5 / 16), (1, below, 1 / 16)):
                 if 0 <= x + dx < w:
@@ -212,4 +224,4 @@ def _dithered(picture: Picture, db, strength: float) -> RecipeMap:
                     for i in range(3):
                         cell[i] += miss[i] * share
         here = below
-    return RecipeMap(w, h, recipes, labs)
+    return RecipeMap(w, h, recipes, labs, bases if _backed(db) else None)
