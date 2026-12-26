@@ -1,7 +1,7 @@
 # PlateShift
 
 Convert 3MF projects from Bambu Studio and MakerWorld, PrusaSlicer and Printables, or
-Creality Cloud, so they open ready to print on another printer, entirely on your own PC. PlateShift never uses the internet: it
+Creality Cloud, so they open ready to print on another printer, entirely on your own PC. PlateShift works without the internet: it
 reads the printer profiles your slicer already installed and rewrites the project
 file locally.
 
@@ -9,8 +9,9 @@ file locally.
 
 ## Why PlateShift
 
-- **Truly offline.** No uploads, no account, no analytics, no telemetry, not even an
-  update check. Unplug the network and it works the same.
+- **Truly offline.** No uploads, no account, no analytics, no telemetry. Unplug
+  the network and it works the same. The one thing it can ask the internet is whether
+  there's a new version, and only if you switch that on.
 - **Never changes behind your back.** The version you run is the version you downloaded;
   a new one arrives only when you choose to download it.
 - **Open source (AGPL), no ads.** Read every line, build it yourself, improve it. No ads,
@@ -27,7 +28,7 @@ file locally.
   reports print time, filament weight and cost.
 - **MakerWorld, Printables and Creality Cloud.** Bambu Studio, PrusaSlicer and Creality
   Print projects all convert, painted colours, parts and colour changes by height included.
-- **Many printers.** Flashforge, Creality and the Snapmaker U1 out of the box, and
+- **Many printers.** Flashforge, Creality, the Snapmaker U1 and the Elegoo Centauri Carbon out of the box, and
   **Add printer…** for anything else your slicers have profiles for.
 - **Ready at the printer.** A load sheet says which spool goes where, a settings report
   lists what changed, and you can send the print, then watch the printer's camera and
@@ -60,6 +61,8 @@ many slots it has.
 | `sparkxi7` | Creality SparkX i7 | 4 slots, one nozzle | OrcaSlicer or Creality Print |
 | `sparkxi8` | Creality SparkX i8 | 4 slots, one nozzle | Creality Print |
 | `u1` | Snapmaker U1 | 4 toolheads | OrcaSlicer 2.5 or later |
+| `cc` | Elegoo Centauri Carbon | 1 | OrcaSlicer 2.5 or later |
+| `cccanvas` | Elegoo Centauri Carbon with the CANVAS | 4 CANVAS slots, one nozzle | OrcaSlicer 2.5 or later |
 
 On one-colour printers every colour prints in the one filament. On the AD5X and the
 Creality CFS printers colours swap through one nozzle, so multi-colour prints take a
@@ -70,9 +73,9 @@ supported yet because no slicer ships a profile for it.
 ## Requirements
 
 - Windows, Linux or macOS 11 (Big Sur) or later, on Apple silicon or Intel Macs
-- A slicer that has the printer's profiles: Flash Studio or OcraSlicer for the
+- A slicer that has the printer's profiles: Flash Studio or OrcaSlicer for the
   Flashforge printers, OrcaSlicer or Creality Print for the Creality ones, OrcaSlicer for
-  the Snapmaker U1. OrcaSlicer 2.4 and later packs its profiles into `.opc` files;
+  the Snapmaker U1 and the Elegoo Centauri Carbon. OrcaSlicer 2.4 and later packs its profiles into `.opc` files;
   PlateShift reads those directly, including the ones inside the Microsoft Store app.
 - On Windows, `PlateShift.exe`; on macOS, `PlateShift.app`. Both need nothing else
   installed. Running from source instead needs Python 3.11 or newer with Tk
@@ -187,7 +190,7 @@ toolhead, it prints in that toolhead's filament.
 Pick the printer's brand and model, then choose files or drop them on the window.
 The window has tabs: **Convert**, **Log** (it opens while converting), **Printer** (while
 the chosen printer is reachable), **Options** and **About**. The progress bar below them
-shows from any tab. You can also drop a folder (its projects are converted, but not PlateShift's own
+shows from any tab, with a **Stop** button beside it. You can also drop a folder (its projects are converted, but not PlateShift's own
 earlier copies) or a zip (its projects are unpacked into a folder beside it first).
 
 Projects in any unit convert: a 3MF made in inches or centimetres is rewritten in
@@ -243,6 +246,17 @@ your profile instead. A model can rely on the designer's settings (supports for
 overhangs, or Classic walls for very thin parts), so if a test slice fails with your
 profile, try ticking that box. The choice is remembered per printer.
 
+Print speeds come from your printer's profile. Tick **Keep the designer's print speeds** to
+use the project's instead, no faster than your printer's top speed; travel moves and
+accelerations stay your printer's own.
+
+**When it doesn't fit:** an object too big or too tall for your bed comes with the scale that
+would fit it. If converting several plates together would merge colours that each plate on
+its own could keep, the panel offers **Use one file per plate**.
+
+**Convert again:** after a run, a card on the Convert tab says what was made, and makes the same
+files again for another printer or print profile without choosing them again.
+
 **Test slice** runs Flash Studio for the Flashforge printers and OrcaSlicer for the
 Creality ones (or OrcaSlicer wherever Flash Studio isn't installed) in the background
 after converting, and adds the print time and filament weight to the report, or the
@@ -258,6 +272,10 @@ reads your slicer's filament profiles; a price changed in PlateShift doesn't cha
 profile (the slicer may show that filament as modified in the converted project). The
 currency comes from your computer's regional settings and can be changed in the same
 window.
+
+**New versions:** PlateShift doesn't look for updates unless you switch on **Check once a day
+for a new version** in **Options**. It then asks GitHub for the newest version number, and
+nothing else, and shows a link when there is one. It never downloads or installs anything.
 
 **Options** can put PlateShift in the *Open with* list for 3MF files (right-click a
 file in Explorer or your file manager; your default app for 3MF files doesn't change;
@@ -296,9 +314,9 @@ opens the Printer tab.
 - **Flashforge** (Creator 5, AD5X, Adventurer 5M): give the printer's IP address,
   serial number and check code (on its screen: the serial number under About, the
   check code where LAN mode is switched on). If Flash Studio has connected to the
-  printer, PlateShift fills in the serial number and check code from it. Each filament goes to the slot or
-  toolhead with the same number, and PlateShift warns when a slot holds a different
-  material.
+  printer, PlateShift fills in the serial number and check code from it. PlateShift asks the
+  printer what's loaded and puts each colour on the toolhead or slot holding the closest
+  filament. You can change any of them, and it warns when one looks clearly different.
 - **Creator 5 and 5 Pro on the OpenCreator firmware**: just the printer's IP address.
   PlateShift recognises the firmware by itself. Before it starts a print it sets which
   toolhead prints which colour, as you chose in the send window. The printer keeps that
@@ -393,6 +411,12 @@ measured with. PlateShift brings CMYW databases for Bambu Lab and Aliz PLA (Aliz
 too), and RYBW ones for Bambu Lab, Aliz, Creality, Elegoo, Jayo and R3D PLA and Aliz,
 CooBeen and TianRui PETG. Some "RYBW" sets use cyan in place of blue: the command
 lists what to load. CMYW has no black, so the darkest it prints is a deep grey.
+
+**In the window:** **Or make a colour print from a picture…** on the Convert tab.
+
+**Your own filaments:** for truer colours, measure the ones you have. **Options → Calibrate
+colours…** makes a card to print with your four filaments, then reads a photo of it and
+saves them as a set colour prints can use. Photograph the card in even daylight, without a flash.
 
 The colour databases and the method come from
 [ChromaPrint3D](https://github.com/neroued/ChromaPrint3D) by neroued (Apache License 2.0).
