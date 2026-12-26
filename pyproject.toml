@@ -27,6 +27,7 @@ plateshift = ["data/colordbs/*/*/*.json", "data/colordbs/LICENSE", "data/colordb
 version = { attr = "plateshift.__version__" }
 
 [tool.mypy]
+platform = "win32"   # the Windows-only code is checked wherever this runs (GitHub checks on Linux)
 python_version = "3.11"
 files = ["plateshift"]
 ignore_missing_imports = true
