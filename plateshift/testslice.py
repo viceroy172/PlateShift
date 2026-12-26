@@ -182,15 +182,23 @@ def _add(totals: list[float], text: str) -> None:
 # lines with "error" in them that aren't the reason a slice failed
 _NOISE = ("opengl", "glfw", "glad", "placeable", "lost branch", "ff_crash_trace", "found slicing or export error",
           "cli::run found error")
+# errors it carries on after: only the reason when there's no other
+_GRUMBLES = ("voronoi",)
+# reasons orca gives without calling them errors
+_REFUSALS = ("cannot be printed",)
 
 
 def _why(log: str) -> str:
     lines = [text.strip() for text in log.splitlines() if text.strip()]
+    grumble = ""
     for i, line in enumerate(lines):
         lower = line.lower()
-        if ("error" in lower or "conflict" in lower) and not any(n in lower for n in _NOISE):
-            text = re.sub(r"^\[[^\]]*\]\s*\[[^\]]*\]\s*\[\w+\]\s*", "", line)
+        if any(w in lower for w in ("error", "conflict", *_REFUSALS)) and not any(n in lower for n in _NOISE):
+            text = re.sub(r"^(\[[^\]]*\]\s*\[[^\]]*\]\s*)?\[\w+\]\s*", "", line)
+            if any(g in lower for g in _GRUMBLES):
+                grumble = grumble or text[:300]
+                continue
             if text.endswith(":") and i + 1 < len(lines):
                 text += " " + lines[i + 1]
             return text[:300]
-    return lines[-1][:300] if lines else "no output"
+    return grumble or (lines[-1][:300] if lines else "no output")

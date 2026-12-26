@@ -21,6 +21,31 @@ class WhyTests(unittest.TestCase):
         ])
         self.assertEqual(_why(log), "gcode path conflicts found between WipeTower and Object_1")
 
+    def test_a_grumble_about_the_shape_does_not_hide_the_real_reason(self):
+        # the slicer carries on after this one; the tower clash further down is what stopped it
+        voronoi = "Detected finite Voronoi vertex with non finite vertex even after the rotation of input."
+        log = "\n".join([
+            f"[2026-12-26 13:54:24.113919] [0x0000629c] [error]   {voronoi}",
+            "[2026-12-26 13:54:52.971309] [0x0000629c] [error]   gcode path conflicts found between WipeTower and Assembly",
+            "[2026-12-26 13:54:52.971309] [0x0000629c] [error]   plate 1: found slicing result conflict!",
+            "",
+            "Slic3r::CLI::run found error, exit",
+        ])
+        self.assertEqual(_why(log), "gcode path conflicts found between WipeTower and Assembly")
+        # with nothing else to go on it's still worth showing
+        self.assertEqual(_why(f"[error]   {voronoi}\nSlic3r::CLI::run found error, exit"), voronoi)
+
+    def test_orcas_reason_for_refusing_the_tower(self):
+        log = "\n".join([
+            "Slic3r::PresetBundle::find_preset_vendor Could not find vendor for preset 0.20mm Standard @FF C5 - PLA",
+            "wipe tower footprint [203.845,198.228]-[263.769,259.414] leaves printable [0,0]-[256,256]",
+            "found slicing or export error for partplate 1",
+            "Prime tower is partially outside the printable area, and it cannot be printed.",
+            "",
+            "Slic3r::CLI::run found error, exit",
+        ])
+        self.assertEqual(_why(log), "Prime tower is partially outside the printable area, and it cannot be printed.")
+
     def test_joins_a_message_split_over_two_lines(self):
         log = "[2026-11-20 10:00:00] [0x1] [error] retraction_distances_when_cut: \n30 not in range [10, 18]"
         self.assertEqual(_why(log), "retraction_distances_when_cut: 30 not in range [10, 18]")

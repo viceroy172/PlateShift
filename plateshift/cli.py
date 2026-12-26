@@ -378,7 +378,7 @@ def _calibrate_card(args, target, lib) -> int:
     print(f"Calibration card: {len(card.recipes)} swatches, {w:.0f} x {h:.0f} mm")
     word = target.slot_word.lower()
     for n, channel in enumerate(card.channels, start=1):
-        first = f"{card.backing.colour} first (behind the swatches), then " if card.backing_on == n - 1 else ""
+        first = f"{card.backing.colour} first (behind the swatches), then " if card.backing and card.backing_on == n - 1 else ""
         print(f"  {word} {n}: {first}{channel.colour}")
     results = calibration.make_card_file(card, target, lib, output, tester=tester, events=_Printed(args))
     if not all(r.ok for r in results):

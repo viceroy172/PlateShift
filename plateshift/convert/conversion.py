@@ -420,11 +420,23 @@ class _Conversion:
         if MAIN_MODEL not in self.models or not _has_prime_tower(settings, filaments):
             return
         columns = _plate_columns(plate_count)
+
+        def centre(i):
+            return _plate_centre(i, columns, new_box)
         try:
-            objects = fit.footprints(self.models, MAIN_MODEL, plate_of,
-                                     lambda i: _plate_centre(i, columns, new_box), new_box)
+            objects = fit.footprints(self.models, MAIN_MODEL, plate_of, centre, new_box)
         except (ValueError, KeyError, IndexError, ET.ParseError):
             return
+        shadows: dict[int, fit.Shadow] | None = None
+
+        def shade(plate):
+            nonlocal shadows
+            if shadows is None:   # slow for a big model, so only once a tower needs it
+                try:
+                    shadows = fit.shadows(self.models, MAIN_MODEL, plate_of, centre, new_box)
+                except (ValueError, KeyError, IndexError, ET.ParseError):
+                    shadows = {}
+            return shadows.get(plate)
         # the colours are toolheads by now, so these are the tool changes the slicer makes
         try:
             xml = self.current(CUSTOM_GCODE) if CUSTOM_GCODE in self.entries else None
@@ -432,7 +444,7 @@ class _Conversion:
                                                 heights.layer_events(xml), settings), self.mixes))
         except (ValueError, KeyError, IndexError, ET.ParseError):
             needs = None
-        for plate in _clear_prime_towers(settings, new_box, objects, filaments, needs):
+        for plate in _clear_prime_towers(settings, new_box, objects, filaments, needs, shade):
             self.report.warnings.append(
                 f"no room for the prime tower on plate {plate + 1}; move an object or the tower in the slicer")
 

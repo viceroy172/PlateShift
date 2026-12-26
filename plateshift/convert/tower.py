@@ -26,6 +26,7 @@ def _move_prime_towers(settings: dict, old_box, new_box) -> None:
 
 TOWER_GAP = 3.0    # between the tower's brim and an object
 TOWER_EDGE = 1.0   # between the brim and the edge of the bed
+TOWER_ROOM = 10    # more room than that, where there is some, for a tower put inside an object
 TOWER_PARK_INSET = 10.0   # how far inside the tower's corner a pause parks
 
 
@@ -218,11 +219,13 @@ def tower_needs(plate_spans: dict[int, dict]) -> dict[int, tuple[int, float]]:
 
 
 def _clear_prime_towers(settings: dict, box, objects, filaments: int,
-                        needs: dict[int, tuple[int, float]] | None = None) -> list[int]:
+                        needs: dict[int, tuple[int, float]] | None = None, shade=None) -> list[int]:
     """move any plate's prime tower that sits on an object, or off the bed, to the
     nearest clear spot. objects: (plate, outline, height), the outline being the
-    object's convex outline from above, anticlockwise in bed coordinates. a smaller bed squeezes objects together, and the slicer refuses a
-    tower that runs into one. returns the plates with no room for a tower"""
+    object's convex outline from above, anticlockwise in bed coordinates. a smaller bed
+    squeezes objects together, and the slicer refuses a tower that runs into one. shade:
+    plate -> its fit.Shadow, asked only when the outlines leave no room, for a spot
+    inside an object. returns the plates with no room for a tower"""
     if not _has_prime_tower(settings, filaments):
         return []
     xs, ys = _as_list(settings.get("wipe_tower_x")), _as_list(settings.get("wipe_tower_y"))
@@ -250,6 +253,9 @@ def _clear_prime_towers(settings: dict, box, objects, filaments: int,
             continue
         spots = [(abs(cx - x) + abs(cy - y), cx, cy) for cx in _steps(lo_x, hi_x) for cy in _steps(lo_y, hi_y)
                  if clear(cx, cy)]
+        shadow = shade(plate) if shade is not None and not spots else None
+        if shadow is not None:
+            spots = _spots_inside(shadow, (x, y), (lo_x, hi_x, lo_y, hi_y), (width, depth), pad)
         if not spots:
             crowded.append(plate)
             continue
@@ -259,6 +265,20 @@ def _clear_prime_towers(settings: dict, box, objects, filaments: int,
         xs[plate], ys[plate] = _mm(x), _mm(y)
     settings["wipe_tower_x"], settings["wipe_tower_y"] = xs, ys
     return crowded
+
+
+def _spots_inside(shadow, wanted, limits, size, pad: float) -> list[tuple[float, float, float]]:
+    """(distance from where it was wanted, x, y) of the spots with the most room round the
+    tower. room, as the slicers don't agree on its size: orca printed a 4 colour tower
+    10 mm wider than flash studio does with the same settings"""
+    (x, y), (lo_x, hi_x, lo_y, hi_y), (width, depth) = wanted, limits, size
+
+    def spots(room):
+        reach = pad + room
+        return [(abs(cx - x) + abs(cy - y), cx, cy)
+                for cx in _steps(lo_x + room, hi_x - room, 1) for cy in _steps(lo_y + room, hi_y - room, 1)
+                if shadow.free(cx - reach, cy - reach, cx + width + reach, cy + depth + reach)]
+    return next((found for room in range(TOWER_ROOM, -1, -1) if (found := spots(room))), [])
 
 
 def _overlaps(rect, outline) -> bool:
@@ -279,10 +299,10 @@ def _overlaps(rect, outline) -> bool:
     return True
 
 
-def _steps(lo: float, hi: float) -> list[float]:
+def _steps(lo: float, hi: float, step: float = 5) -> list[float]:
     if hi < lo:
         return []
-    n = max(1, int((hi - lo) // 5))
+    n = max(1, int((hi - lo) // step))
     return [lo + (hi - lo) * i / n for i in range(n + 1)]
 
 

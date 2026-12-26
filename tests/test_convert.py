@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from make_project import bambu_settings, write_project  # noqa: E402
-from plateshift import paint  # noqa: E402
+from plateshift import fit, paint  # noqa: E402
 from plateshift.convert import (ConversionError, _clear_prime_towers, _depth_for_height,  # noqa: E402
                                 _drop_gcode_rels, _filament_lists, _overlaps, _plate_centre, _plate_columns,
                                 _tower_parks, _tower_size, analyse, choose_filament, process_choices,
@@ -445,6 +445,21 @@ class ConvertTests(unittest.TestCase):
         self.assertEqual(re.findall(r"<mesh>.*?</mesh>", read(src, "3D/3dmodel.model"), re.S),
                          re.findall(r"<mesh>.*?</mesh>", read(out, "3D/3dmodel.model"), re.S))
 
+    def test_a_ring_as_big_as_the_bed_gets_its_tower_inside(self):
+        source, out = self.tmp / "ring.3mf", self.tmp / "ring-out.3mf"
+        write_project(source, bambu_settings(wipe_tower_x=["200"], wipe_tower_y=["200"], prime_tower_width="35"),
+                      [[(3, 3)]])
+        with zipfile.ZipFile(source) as z:
+            entries = {n: z.read(n).decode() for n in z.namelist()}
+        with zipfile.ZipFile(source, "w") as z:
+            for name, text in entries.items():
+                z.writestr(name, re.sub(r"<mesh>.*?</mesh>", ring_mesh(250, 85), text, flags=re.S))
+        report = convert(source, out, TARGET, self.lib)
+        self.assertEqual([w for w in report.warnings if "prime tower" in w], [])
+        s = json.loads(read(out, "Metadata/project_settings.config"))
+        for key in ("wipe_tower_x", "wipe_tower_y"):
+            self.assertTrue(88 < float(s[key][0]) < 168, s[key])
+
     def test_same_bed_size_moves_nothing(self):
         report, out, _ = self.convert(plates=[[(100, 120)]])
         self.assertEqual(report.moved_objects, 0)
@@ -834,6 +849,31 @@ class FilamentListTests(unittest.TestCase):
         self.assertEqual(out["chamber_temperature"], ["40", "35"])
 
 
+def ring_mesh(size, wall):
+    """a flat square frame, `size` mm across with sides `wall` wide, 10 mm tall, in long thin triangles"""
+    a, b = wall, size - wall
+    flat = [(0, 0), (size, 0), (size, size), (0, size), (a, a), (b, a), (b, b), (a, b)]
+    points = [(x, y, z) for z in (0, 10) for x, y in flat]
+    faces = []
+    for i in range(4):
+        j = (i + 1) % 4
+        faces += [(8 + i, 8 + j, 12 + j), (8 + i, 12 + j, 12 + i), (i, 4 + j, j), (i, 4 + i, 4 + j),
+                  (i, j, 8 + j), (i, 8 + j, 8 + i), (4 + i, 12 + j, 4 + j), (4 + i, 12 + i, 12 + j)]
+    return ("<mesh><vertices>" + "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in points)
+            + "</vertices><triangles>" + "".join(f'<triangle v1="{p}" v2="{q}" v3="{r}"/>' for p, q, r in faces)
+            + "</triangles></mesh>")
+
+
+def ring_model(x, y, size, wall):
+    """(model files, plate of each instance) with one ring at x, y, its mesh a part in a file of its own"""
+    main = (f'<model><resources><object id="2"><components><component p:path="/3D/Objects/ring.model" objectid="1" '
+            f'transform="1 0 0 0 1 0 0 0 1 {x} 0 0"/></components></object></resources>'
+            f'<build><item objectid="2" transform="1 0 0 0 1 0 0 0 1 0 {y} 0"/></build></model>')
+    return ({"3D/3dmodel.model": main,
+             "3D/Objects/ring.model": f'<model><object id="1">{ring_mesh(size, wall)}</object></model>'},
+            {("2", "0"): 0})
+
+
 def _square(x0, y0, x1, y1):
     return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 
@@ -949,6 +989,37 @@ class PrimeTowerTests(unittest.TestCase):
         self.assertEqual((settings["wipe_tower_x"], settings["wipe_tower_y"]), (["200"], ["20"]))
         self.assertTrue(_overlaps((140, 140, 160, 160), diamond))
         self.assertFalse(_overlaps((200, 0, 256, 60), diamond))
+
+    def test_a_tower_goes_inside_a_ring_when_there_is_no_room_outside(self):
+        # a neck chain as big as the bed: its outline covers everything, its middle is empty
+        settings = dict(self.TOWER, wipe_tower_x=["200"], wipe_tower_y=["200"])
+        models, plate_of = ring_model(2, 2, 252, 90)
+        place = (models, "3D/3dmodel.model", plate_of, lambda plate: (128, 128), (0, 0, 256, 256))
+        outlines = fit.footprints(*place)
+        self.assertEqual(_clear_prime_towers(dict(settings), (0, 0, 256, 256), outlines, 4), [0])
+        shade = fit.shadows(*place)
+        self.assertEqual(_clear_prime_towers(settings, (0, 0, 256, 256), outlines, 4, shade=shade.get), [])
+        # well clear of the ring (its hole is 92 to 164), as orca's towers come out bigger than the estimate
+        side = _tower_size(settings, 4, 10.0)[0]
+        for key in ("wipe_tower_x", "wipe_tower_y"):
+            self.assertGreaterEqual(float(settings[key][0]) - 92, 10)
+            self.assertGreaterEqual(164 - side - float(settings[key][0]), 10)
+
+    def test_a_ring_too_small_for_the_tower_is_still_no_room(self):
+        settings = dict(self.TOWER, wipe_tower_x=["200"], wipe_tower_y=["200"])
+        models, plate_of = ring_model(2, 2, 252, 110)
+        place = (models, "3D/3dmodel.model", plate_of, lambda plate: (128, 128), (0, 0, 256, 256))
+        self.assertEqual(_clear_prime_towers(settings, (0, 0, 256, 256), fit.footprints(*place), 4,
+                                             shade=fit.shadows(*place).get), [0])
+
+    def test_shadow_covers_what_the_triangles_do(self):
+        models, plate_of = ring_model(10, 10, 100, 30)
+        shade = fit.shadows(models, "3D/3dmodel.model", plate_of, lambda plate: (128, 128), (0, 0, 256, 256))[0]
+        self.assertTrue(shade.free(41, 41, 79, 79))        # the hole
+        self.assertFalse(shade.free(38.5, 41, 79, 79))     # onto its left side
+        self.assertFalse(shade.free(60, 100, 61, 101))     # the middle of the top bar, inside big triangles
+        self.assertTrue(shade.free(111, 0, 256, 256))      # beside it
+        self.assertFalse(shade.free(0, 0, 256, 256))
 
     def test_single_colour_has_no_tower_to_move(self):
         settings = dict(self.TOWER, wipe_tower_x=["100"], wipe_tower_y=["100"])

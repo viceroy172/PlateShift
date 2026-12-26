@@ -182,6 +182,121 @@ def footprints(model_files: dict[str, str], main_path: str, plate_of: dict, plat
     return found
 
 
+_MESH = re.compile(
+    r'<object\b[^>]*?\bid="(\d+)"'
+    r'|<vertex\s+x="([^"]+)"\s+y="([^"]+)"\s+z="([^"]+)"'
+    r'|<triangle\s+v1="(\d+)"\s+v2="(\d+)"\s+v3="(\d+)"')
+
+
+class Shadow:
+    """the parts of a bed with something above them, in squares a mm across. unlike an
+    outline it leaves the hole in a ring free"""
+
+    def __init__(self, box):
+        self.x0, self.y0 = box[0], box[1]
+        self.columns, self.rows = math.ceil(box[2] - box[0]), math.ceil(box[3] - box[1])
+        self.cells = [bytearray(self.columns) for _ in range(self.rows)]
+        self._sums: list[list[int]] | None = None
+
+    def _row(self, row: int, lo: int, hi: int) -> None:
+        lo, hi = max(lo, 0), min(hi, self.columns - 1)
+        if 0 <= row < self.rows and lo <= hi:
+            self.cells[row][lo:hi + 1] = b"\1" * (hi + 1 - lo)
+
+    def add(self, points: list[tuple[float, float]], triangles: list[tuple[int, int, int]]) -> None:
+        """cover every square a triangle touches. points: in bed coordinates"""
+        self._sums = None
+        points = [(x - self.x0, y - self.y0) for x, y in points]
+        squares = [(math.floor(x), math.floor(y)) for x, y in points]
+        for corners in triangles:
+            (ax, ay), (bx, by), (cx, cy) = (squares[i] for i in corners)
+            lo_x, hi_x = min(ax, bx, cx), max(ax, bx, cx)
+            lo_y, hi_y = min(ay, by, cy), max(ay, by, cy)
+            if lo_y == hi_y or (hi_x - lo_x <= 1 and hi_y - lo_y <= 1):
+                for row in range(lo_y, hi_y + 1):
+                    self._row(row, lo_x, hi_x)
+                continue
+            a, b, c = (points[i] for i in corners)
+            for row in range(max(lo_y, 0), min(hi_y, self.rows - 1) + 1):
+                # how far the triangle reaches left and right within this row
+                reach = []
+                for (px, py), (qx, qy) in ((a, b), (b, c), (c, a)):
+                    if min(py, qy) > row + 1 or max(py, qy) < row:
+                        continue
+                    if py == qy:
+                        reach += [px, qx]
+                        continue
+                    for y in (min(max(py, row), row + 1), min(max(qy, row), row + 1)):
+                        reach.append(px + (qx - px) * (y - py) / (qy - py))
+                if reach:
+                    self._row(row, math.floor(min(reach)), math.floor(max(reach)))
+
+    def free(self, x0: float, y0: float, x1: float, y1: float) -> bool:
+        """nothing above this rectangle; off the bed counts as free"""
+        if self._sums is None:
+            self._sums = [[0] * (self.columns + 1)]
+            for row in self.cells:
+                above, total, line = self._sums[-1], 0, [0]
+                for i, cell in enumerate(row, start=1):
+                    total += cell
+                    line.append(above[i] + total)
+                self._sums.append(line)
+        left, right = (min(max(v, 0), self.columns) for v in (math.floor(x0 - self.x0), math.ceil(x1 - self.x0)))
+        low, high = (min(max(v, 0), self.rows) for v in (math.floor(y0 - self.y0), math.ceil(y1 - self.y0)))
+        if left >= right or low >= high:
+            return True
+        s = self._sums
+        return s[high][right] - s[low][right] - s[high][left] + s[low][left] == 0
+
+
+def _meshes(xml: str, path: str) -> dict:
+    """(path, id) -> (points, triangles) of every mesh in a model file"""
+    found: dict = {}
+    points: list = []
+    triangles: list = []
+    for m in _MESH.finditer(xml):
+        kind = m.lastindex
+        if kind == 1:
+            points, triangles = found[(path, m.group(1))] = ([], [])
+        elif kind == 4:
+            points.append((float(m.group(2)), float(m.group(3)), float(m.group(4))))
+        else:
+            triangles.append((int(m.group(5)), int(m.group(6)), int(m.group(7))))
+    return found
+
+
+def _placed(objects, key, matrix, depth=0):
+    """(mesh, where it sits) for every mesh an object is made of"""
+    entry = objects.get(key)
+    if entry is None or depth > 5:
+        return
+    if entry[0] == "mesh":
+        yield key, matrix
+        return
+    for path, oid, sub in entry[1]:
+        yield from _placed(objects, (path, oid), _compose(sub, matrix), depth + 1)
+
+
+def shadows(model_files: dict[str, str], main_path: str, plate_of: dict, plate_centre, box) -> dict[int, Shadow]:
+    """plate -> what its objects cover, from their real shapes. every triangle is looked
+    at, a few seconds for a big model: footprints() is the quick answer"""
+    objects = _parse_all(model_files)
+    meshes: dict = {}
+    for path, xml in model_files.items():
+        meshes.update(_meshes(xml, path))
+    mid_x, mid_y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    found: dict[int, Shadow] = {}
+    for oid, plate, matrix, _ in _items(model_files, main_path, plate_of, objects):
+        cx, cy = plate_centre(plate)
+        shadow = found.setdefault(plate, Shadow(box))
+        for key, m in _placed(objects, (main_path, oid), matrix):
+            points, triangles = meshes[key]
+            dx, dy = m[9] - cx + mid_x, m[10] - cy + mid_y
+            shadow.add([(x * m[0] + y * m[3] + z * m[6] + dx, x * m[1] + y * m[4] + z * m[7] + dy)
+                        for x, y, z in points], triangles)
+    return found
+
+
 def check(model_files: dict[str, str], main_path: str, plate_of: dict, plate_centre,
           box, height: float, names: dict[str, str]) -> list[str]:
     """model_files: path -> xml. plate_centre(index) -> (x, y) of that plate's middle.
