@@ -220,7 +220,11 @@ which height each pause comes. When it pauses, change the filament from the prin
 screen, load until the new colour comes through, and resume. On printers with a prime
 tower the head moves over the tower before it pauses, so the fresh filament oozes
 there and not on your print. Only filaments of the same kind share a toolhead (PLA
-with PLA, not with PETG). Tested on the Creator 5 Pro and the K1 Max.
+with PLA, not with PETG). Tested on the K1 Max.
+
+**On a Creator 5 or 5 Pro**, leave it off if the printer runs Flashforge's own firmware:
+it ignores the pause and carries on in the wrong colour. On the OpenCreator firmware the
+print does pause, but the filament swap itself hasn't been tested yet.
 
 ![Pause to swap filament ticked for a five-colour layered project on a four-toolhead printer](screenshots/pause_swap.png)
 
