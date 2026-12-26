@@ -1,6 +1,6 @@
 cask "plateshift" do
-  version "0.16.2"
-  sha256 "71a19c47a66873f1eb0722d2b750430c026f2a0ab312628cbd64861ce25e6850"
+  version "0.17.0"
+  sha256 "0d1dbdc4665d1215e9508699d9de1f6ec10ef64d1137a2eb60bbc46f56841f0f"
 
   url "https://github.com/viceroy172/PlateShift/releases/download/v#{version}/PlateShift-mac.zip"
   name "PlateShift"
