@@ -1885,6 +1885,33 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(sent[0][1], 2)                     # as you set it
         self.assertEqual(sent[0][0], 1)
 
+    def test_opencreator_needs_only_the_address(self):
+        from test_sendprint import SendTests
+        app, g = self.app, self.gui
+        target = Target("ffc5p", "Flashforge Creator 5 Pro", "Flashforge", MACHINE, "0.20mm Standard @T", 4, "C5P")
+        out = write_project(self.tmp / "chart - C5P.3mf", bambu_settings(filament_colour=SendTests.CMYW),
+                            [[(128, 128)]])
+        saved = (g.sendprint.on_opencreator, g.sendprint.flashforge_detail, g.sendprint.flash_studio_printers)
+
+        def restore():
+            g.sendprint.on_opencreator, g.sendprint.flashforge_detail, g.sendprint.flash_studio_printers = saved
+        self.addCleanup(restore)
+        g.sendprint.on_opencreator = lambda conn: conn.host == "10.0.0.5"
+        g.sendprint.flashforge_detail = lambda conn: SendTests.LOADED["detail"]
+        g.sendprint.flash_studio_printers = lambda: []
+        app.settings["printer_hosts"] = {"ffc5p": {"host": "10.0.0.5"}}
+        # what's loaded shows in the send window
+        app.send_dialog(made(out, target))
+        self.wait(lambda: len(app.send_vars["mapping"]) == 4)
+        # and so does the printer's own screen
+        app.screen_start(target, "10.0.0.5")
+        self.wait(lambda: app.screen_conn is not None and bool(app.screen.frame.winfo_manager()))
+        # Flashforge's own firmware without its codes: nothing to show
+        app.screen_start(target, "10.0.0.6")
+        self.root.update()
+        self.assertIsNone(app.screen_conn)
+        app.screen_stop()
+
     def calibration_setup(self):
         from test_sendprint import SendTests
         g = self.gui

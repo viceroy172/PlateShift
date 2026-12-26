@@ -313,10 +313,10 @@ class Pictures:
 
         def read_loaded():
             entry = (self.settings.get("printer_hosts") or {}).get(target.key) or {}
-            if sendprint.kind_for(target.vendor, target.key) != "flashforge" or not (
-                    entry.get("host") and entry.get("serial") and entry.get("check_code")):
+            if sendprint.kind_for(target.vendor, target.key) != "flashforge" or not entry.get("host"):
                 return
-            conn = sendprint.Connection("flashforge", entry["host"], entry["serial"], entry["check_code"])
+            conn = sendprint.Connection("flashforge", entry["host"], entry.get("serial", ""),
+                                        entry.get("check_code", ""))
 
             def fill(slots):
                 if not win.winfo_exists():

@@ -165,6 +165,8 @@ class Status:
             s.error = f"E{int(digits):04d}"
             s.error_text = ERRORS.get(s.error, "Error")
             s.clearable = False
+        elif d.get("errorMessage"):   # said in words, with no code (OpenCreator)
+            s.error, s.error_text, s.clearable = "Error", str(d["errorMessage"]), False
         temps, targets = d.get("nozzleTemps"), d.get("nozzleTargetTemps")
         if isinstance(temps, list) and temps:
             targets = targets if isinstance(targets, list) else []

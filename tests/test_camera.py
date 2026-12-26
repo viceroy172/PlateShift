@@ -48,6 +48,16 @@ class CameraTests(unittest.TestCase):
     def config(self, html: str) -> dict:
         return json.loads(re.search(r"const CONFIG = (\{.*?\});", html).group(1))
 
+    def test_a_big_picture_is_halved_to_fit_the_tab(self):
+        # OpenCreator's camera sends 1280 x 720, a stock Creator 5's 640 x 480
+        def frame(w, h):
+            return b"\xff\xd8\xff\xe0\x00\x04ab\xff\xc0\x00\x0b\x08" + h.to_bytes(2, "big") + w.to_bytes(2, "big")
+        self.assertEqual(camera.fit_scale(frame(640, 480), 1), 1)
+        self.assertEqual(camera.fit_scale(frame(1280, 720), 1), 2)
+        self.assertEqual(camera.fit_scale(frame(1920, 1080), 1), 4)
+        self.assertEqual(camera.fit_scale(frame(640, 480), 2), 2)     # never bigger than asked for
+        self.assertEqual(camera.fit_scale(b"\xff\xd8junk", 1), 1)
+
     def test_mjpeg_page(self):
         html = camera.page(camera.MJPEG, "192.168.1.50", "Flashforge Creator 5 Pro")
         self.assertEqual(self.config(html), {"kind": "mjpeg", "host": "192.168.1.50", "me": "", "compact": False})

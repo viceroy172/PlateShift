@@ -254,11 +254,11 @@ class Calibrate:
 
         def read_loaded():
             entry = (self.settings.get("printer_hosts") or {}).get(target.key) or {}
-            if sendprint.kind_for(target.vendor, target.key) != "flashforge" or not (
-                    entry.get("host") and entry.get("serial") and entry.get("check_code")):
+            if sendprint.kind_for(target.vendor, target.key) != "flashforge" or not entry.get("host"):
                 return
             again.pack(side="left", padx=(self.px(10), 0))
-            conn = sendprint.Connection("flashforge", entry["host"], entry["serial"], entry["check_code"])
+            conn = sendprint.Connection("flashforge", entry["host"], entry.get("serial", ""),
+                                        entry.get("check_code", ""))
 
             def fill(slots):
                 for slot in slots:

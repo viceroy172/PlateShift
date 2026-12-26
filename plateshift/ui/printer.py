@@ -90,7 +90,8 @@ class Printer:
             ttk.Label(box, foreground=MUTED, wraplength=self.px(320), justify="left",
                       text=("Filled in from Flash Studio, which has connected to this printer." if from_flash_studio
                             else "Both are on the printer's screen: the serial number under About, the check code "
-                                 "where LAN mode is switched on.")).grid(row=row, column=1, sticky="w", padx=(8, 0))
+                                 "where LAN mode is switched on. Not needed on OpenCreator firmware.")).grid(
+                row=row, column=1, sticky="w", padx=(8, 0))
         names = [i.output.name for i in items]
         which = tk.StringVar(value=names[items.index(item)])
         files_box = None
@@ -273,9 +274,10 @@ class Printer:
         def read_slots():
             if kind != "flashforge":
                 return
-            if not (host.get().strip() and serial.get().strip() and check.get().strip()):
-                map_state.update(slots=[], why="Fill in the address, serial number and check code to see what's "
-                                               "loaded; each colour then goes to the closest one.")
+            fill_in = ("Fill in the address, serial number and check code to see what's loaded; each colour then "
+                       "goes to the closest one. (On OpenCreator firmware, only the address.)")
+            if not host.get().strip():
+                map_state.update(slots=[], why=fill_in)
                 show_mapping()
                 return
             conn = sendprint.Connection(kind, host.get().strip(), serial.get().strip(), check.get().strip())
@@ -289,7 +291,8 @@ class Printer:
                     show_mapping()
 
             def failed(exc):
-                map_state.update(slots=[], why=f"Couldn't ask the printer what's loaded ({exc}). When sent, each "
+                map_state.update(slots=[], why=fill_in if isinstance(exc, sendprint.NeedsCodes) else
+                                               f"Couldn't ask the printer what's loaded ({exc}). When sent, each "
                                                "colour goes to the closest one it reports.")
                 if win.winfo_exists():
                     show_mapping()
@@ -567,9 +570,20 @@ class Printer:
             known = sendprint.flash_studio_match(target.label, sendprint.flash_studio_printers())
             if known:
                 serial, check = known["serial"], known["check_code"]
-        if not (serial and check):
+        conn = sendprint.Connection("flashforge", host, serial, check)
+        if serial and check:
+            self.screen_begin(target, conn)
             return
-        self.screen_conn = sendprint.Connection("flashforge", host, serial, check)
+        # without them only the OpenCreator firmware answers
+
+        def asked(custom):
+            if custom and self.screen_for == (target.key, host) and self.screen_conn is None:
+                self.screen_begin(target, conn)
+                self.fit_window()
+        self.background(lambda: sendprint.on_opencreator(conn), done=asked)
+
+    def screen_begin(self, target, conn):
+        self.screen_conn = conn
         self.screen_model = camera.name(target)
         self.screen.offline("Asking the printer…", self.screen_model)
         self.screen.frame.pack(side="left", anchor="n", padx=(16, 0), pady=(22, 0))

@@ -2,7 +2,8 @@
 """Send sliced G-code to a printer on your network, and optionally start it.
 
 Flashforge (Creator 5, AD5X, Adventurer 5M): the printer's local HTTP API on port
-8898, with its serial number and check code. Creality on stock firmware (K1, K2,
+8898, with its serial number and check code, or, on a Creator 5 running the
+OpenCreator firmware, Moonraker (opencreator.py). Creality on stock firmware (K1, K2,
 SparkX…): an HTTP upload, then a start command over its websocket on port 9999.
 Both follow what OrcaSlicer does (src/slic3r/Utils/Flashforge.cpp, CrealityPrint.cpp).
 """
@@ -29,6 +30,10 @@ UPLOAD_TIMEOUT = 300  # big files on slow wifi
 
 class SendError(Exception):
     """a problem talking to the printer, said plainly"""
+
+
+class NeedsCodes(SendError):
+    """Flashforge's own firmware, without the serial number and check code it asks for"""
 
 
 @dataclass
@@ -121,6 +126,38 @@ def _multipart(field_name: str, filename: str, gcode: Path, fields: dict[str, st
 
 FLASHFORGE_PORT = 8898
 
+# which firmware each address answered with, so it's asked once
+_opencreator: dict[str, bool] = {}
+
+
+def forget_firmware() -> None:
+    _opencreator.clear()
+
+
+def on_opencreator(conn: Connection) -> bool:
+    """whether a Flashforge printer runs the OpenCreator firmware (asks the printer the first time)"""
+    from . import opencreator
+    host = _host(conn.host)
+    if host not in _opencreator:
+        _opencreator[host] = opencreator.answers(host)
+    return _opencreator[host]
+
+
+def _on_either(conn: Connection, stock, custom):
+    """stock() on Flashforge's firmware, custom(host) on OpenCreator. after a problem the firmware
+    is asked again: the printer may have been off, or had its firmware changed"""
+    host = _host(conn.host)
+    try:
+        if on_opencreator(conn):
+            return custom(host)
+        if not (conn.serial and conn.check_code):
+            raise NeedsCodes("Flashforge printers need their serial number and check code, from the printer's "
+                             "screen (Settings → Network, LAN mode).")
+        return stock()
+    except SendError:
+        _opencreator.pop(host, None)
+        raise
+
 
 def safe_name(name: str, local_api: bool = True) -> str:
     """the name the printer stores: no <>[]:/\\|?*\" or control characters"""
@@ -151,6 +188,11 @@ def _flashforge_reply(code: int, data: bytes) -> dict:
 
 def flashforge_detail(conn: Connection) -> dict:
     """the printer's status, including what's loaded in each slot"""
+    from . import opencreator
+    return _on_either(conn, lambda: _stock_detail(conn), opencreator.detail)
+
+
+def _stock_detail(conn: Connection) -> dict:
     body = json.dumps({"serialNumber": conn.serial, "checkCode": conn.check_code}).encode()
     code, data = _request(_host(conn.host), FLASHFORGE_PORT, "POST", "/detail",
                           {"Content-Type": "application/json"}, body, TIMEOUT)
@@ -168,7 +210,9 @@ def flashforge_control(conn: Connection, cmd: str, args: dict) -> dict:
 
 
 def flashforge_light(conn: Connection, on: bool) -> None:
-    flashforge_control(conn, "lightControl_cmd", {"status": "open" if on else "close"})
+    from . import opencreator
+    _on_either(conn, lambda: flashforge_control(conn, "lightControl_cmd", {"status": "open" if on else "close"}),
+               lambda host: opencreator.light(host, on))
 
 
 _JOB = {"pause": "pause", "resume": "continue", "cancel": "cancel"}
@@ -178,7 +222,9 @@ def flashforge_job(conn: Connection, action: str) -> None:
     """pause, resume or cancel the print under way"""
     if action not in _JOB:
         raise ValueError(f"unknown job action {action!r}")
-    flashforge_control(conn, "jobCtl_cmd", {"jobID": "", "action": _JOB[action]})
+    from . import opencreator
+    _on_either(conn, lambda: flashforge_control(conn, "jobCtl_cmd", {"jobID": "", "action": _JOB[action]}),
+               lambda host: opencreator.job(host, action))
 
 
 def flashforge_thumbnail(url: str) -> bytes | None:
@@ -196,7 +242,9 @@ def flashforge_thumbnail(url: str) -> bytes | None:
 def flashforge_clear(conn: Connection) -> None:
     """what pressing OK on the printer's "print finished" or "cancelled" message does:
     the printer takes the bed as clear and is ready for the next print"""
-    flashforge_control(conn, "stateCtrl_cmd", {"action": "setClearPlatform"})
+    from . import opencreator
+    _on_either(conn, lambda: flashforge_control(conn, "stateCtrl_cmd", {"action": "setClearPlatform"}),
+               opencreator.clear)
 
 
 @dataclass
@@ -489,14 +537,14 @@ def send(conn: Connection, gcode: Path, start: bool, tool_colours: list[str] | N
     chosen in the send window; without it each goes to the slot with the closest colour.
     a printer sent a file this way never asks for a mapping itself"""
     if conn.kind == "flashforge":
-        if not conn.serial or not conn.check_code:
-            raise SendError("Flashforge printers need their serial number and check code, from the printer's "
-                            "screen (Settings → Network, LAN mode).")
         notes, mappings = [], []
+        chosen = mapping is not None
         tools = tool_colours or []
         used = gcode_used(gcode)
         detail = flashforge_detail(conn)
-        waiting = WAITING.get(str(detail.get("status", "")).lower())
+        custom = on_opencreator(conn)
+        # OpenCreator takes a new file whatever its screen shows
+        waiting = None if custom else WAITING.get(str(detail.get("status", "")).lower())
         if waiting:
             raise SendError(f"The printer is still showing a {waiting} print and takes no new file until it's "
                             "cleared. Once the bed is clear, press OK on its screen, or use Clear and set to "
@@ -526,6 +574,11 @@ def send(conn: Connection, gcode: Path, start: bool, tool_colours: list[str] | N
                 if slot.colour and colour and poor_match(colour, slot.colour):
                     notes.append(f"slot {slot.slot} holds {slot.colour.upper()}, the print wants "
                                  f"{colour.upper()} there")
+        if custom:
+            from . import opencreator
+            name, more = opencreator.send(_host(conn.host), Path(gcode), start, {m.tool: m.slot for m in mappings},
+                                          chosen)
+            return Sent(_host(conn.host), name, start, notes + more)
         flashforge_upload(conn, gcode, start, mappings)
         return Sent(_host(conn.host), safe_name(Path(gcode).name), start, notes)
     if conn.kind == "creality":

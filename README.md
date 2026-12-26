@@ -299,6 +299,10 @@ opens the Printer tab.
   printer, PlateShift fills in the serial number and check code from it. Each filament goes to the slot or
   toolhead with the same number, and PlateShift warns when a slot holds a different
   material.
+- **Creator 5 and 5 Pro on the OpenCreator firmware**: just the printer's IP address.
+  PlateShift recognises the firmware by itself. Before it starts a print it sets which
+  toolhead prints which colour, as you chose in the send window. The printer keeps that
+  mapping until it's changed.
 - **Creality** on stock firmware (K1 family, K2, SparkX): just the printer's IP
   address. No Helper Script or root access is needed.
 
@@ -325,7 +329,7 @@ printer on your network.
   use, the layer, speed and Z offset. Errors show with the printer's own code and message,
   and whether they need someone at the printer. Flashforge printers need their serial
   number and check code for this (from Send to printer, or from Flash Studio); a Creality
-  K1 only its address.
+  K1, and a Creator 5 on the OpenCreator firmware, only its address.
 - **Buttons.** The light on and off; **Pause…**, **Resume…** and **Cancel…**, each of which
   asks first. After a print on a Flashforge finishes or is cancelled, **Clear and set to
   Ready…** does what OK does on the printer's screen, once you've said the bed is clear.

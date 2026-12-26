@@ -6,7 +6,7 @@ media stack), so PlateShift writes a small page for the printer and opens it in 
 browser, which can. Everything stays on the local network: the page talks only to the
 printer.
 
-- Flashforge (stock firmware): an MJPEG stream on port 8080, ?action=stream. It
+- Flashforge (stock firmware, and OpenCreator on a Creator 5): an MJPEG stream on port 8080, ?action=stream. It
   serves few viewers at a time, so Flash Studio's or the phone app's camera view can
   keep this one blank.
 - Creality K1 series (stock firmware): WebRTC from the webrtc_local service on port
@@ -64,6 +64,19 @@ def frame_rate() -> float:
     """frames a second for the printer tab: Windows' own decoder keeps up with 10,
     Python's takes about a third of a second a frame, so 3 leave the window some time"""
     return 10.0 if jpeg.fast_available() else 3.0
+
+
+def fit_scale(frame: bytes, scale: int) -> int:
+    """how much to shrink a JPEG so it's no wider than FULL: OpenCreator's camera sends 1280 x 720"""
+    at = 2
+    while at + 9 <= len(frame) and frame[at] == 0xFF:
+        if 0xC0 <= frame[at + 1] <= 0xC2:   # the header with its size
+            width = int.from_bytes(frame[at + 7:at + 9], "big")
+            while scale < 4 and width / scale > FULL[0]:
+                scale *= 2
+            break
+        at += 2 + int.from_bytes(frame[at + 2:at + 4], "big")
+    return scale
 
 
 def online(kind: str, host: str, timeout: float = 1.0) -> bool:
@@ -127,7 +140,7 @@ class MjpegStream:
                     continue
                 shown = time.monotonic()
                 try:
-                    w, h, rgb = jpeg.decode_fast(frame, self.scale)
+                    w, h, rgb = jpeg.decode_fast(frame, fit_scale(frame, self.scale))
                 except (jpeg.JpegError, IndexError, ValueError):
                     continue   # one damaged frame; the next will do
                 self.on_frame(jpeg.ppm(w, h, rgb))
