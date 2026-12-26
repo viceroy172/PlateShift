@@ -172,6 +172,18 @@ def _windows_path(path: Path) -> str:
     return subprocess.run(["wslpath", "-w", str(path)], capture_output=True, text=True, check=True).stdout.strip()
 
 
+def stand_in(name: str, value) -> None:
+    """value in place of name in every module of the window that has it. plateshift.gui only
+    repeats their names: set there alone, the window goes on with the real one, your own
+    settings and slicer included"""
+    found = [m for n, m in list(sys.modules.items())
+             if (n == "plateshift.gui" or n.startswith("plateshift.ui.")) and name in vars(m)]
+    if not any(m is not gui for m in found):
+        raise AttributeError(f"the window has no {name}")
+    for m in found:
+        setattr(m, name, value)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--profiles", type=Path, required=True)
@@ -206,9 +218,11 @@ def main() -> int:
     picture = _plate_picture([(14, (20, 20, 20)), (96, (240, 240, 240)), (178, (255, 128, 0))])
     gui.sendprint.flashforge_thumbnail = lambda url: picture
     gui.notify.show = lambda title, text: None
-    gui._settings_file = lambda: settings
-    gui.save_settings = lambda s: None
-    gui.open_in = lambda slicer, file: None   # don't actually launch the slicer
+    # only the slicers' own presets: yours carry your names, and would change the result
+    stand_in("user_preset_dirs", lambda: [])
+    stand_in("_settings_file", lambda: settings)
+    stand_in("save_settings", lambda s: None)
+    stand_in("open_in", lambda slicer, file: None)   # don't actually launch the slicer
 
     root = tk.Tk()
     root.bell = lambda: None
