@@ -71,8 +71,8 @@ class WindowTests(unittest.TestCase):
         user.mkdir(parents=True)
         (user / "0.20mm Mine @T.json").write_text(
             '{"name": "0.20mm Mine @T", "inherits": "0.20mm Standard @T", "wall_loops": "5"}', encoding="utf-8")
-        lib = self.lib = ProfileLibrary(make_profiles(self.tmp / "profiles"), "Testvendor",
-                                        [("OrcaSlicer", user.parent)])
+        self.lib = ProfileLibrary(make_profiles(self.tmp / "profiles"), "Testvendor",
+                                       [("OrcaSlicer", user.parent)])
         # the window sweeps old scratch folders as it opens: not this computer's, in a test
         real_sweep = gui.scratch.sweep
         gui.scratch.sweep = lambda *a, **k: 0
@@ -87,17 +87,23 @@ class WindowTests(unittest.TestCase):
         self.addCleanup(swap_gui("_settings_file", lambda: self.tmp / "settings.json"))
         self.addCleanup(swap_gui("find_slicers", lambda: []))
         (self.tmp / "settings.json").write_text(json.dumps({"printer": ONE.label, "test_slice": False}))
+        self.open_window()
+
+    def open_window(self):
         self.root = tk.Tk()
         self.root.bell = lambda: None
-        self.app = gui.App(self.root, [])
-        self.app.library = lambda target: (target, lib)
+        self.app = self.gui.App(self.root, [])
+        self.app.library = lambda target: (target, self.lib)
 
-    def tearDown(self):
+    def close_window(self):
         self.app.clear_scratch()
         self.root.update_idletasks()   # lets waiting popups centre themselves first
         for pending in self.root.tk.call("after", "info"):
             self.root.after_cancel(pending)
         self.root.destroy()
+
+    def tearDown(self):
+        self.close_window()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def wait(self, condition, timeout=20.0):
@@ -888,15 +894,6 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(str(app.button).startswith(str(app.drop_zone)))
         self.assertEqual(str(app.button.cget("text")), "Choose 3MF files…")
         self.assertEqual(str(app.button.cget("bg")).lower(), "#0b5cad")    # the one primary button
-        texts = []
-
-        def walk(w):
-            for c in w.winfo_children():
-                if c.winfo_class() in ("Label", "TLabel"):
-                    texts.append(str(c.cget("text")))
-                walk(c)
-        walk(app.drop_zone)
-        self.assertIn("Drop 3MF projects here", texts)
         # a batch skips the colour panel, so its test slice tick is by the drop zone
         self.assertEqual(str(app.batch_checker.cget("variable")), str(app.checker.cget("variable")))
         self.assertEqual(str(app.batch_checker.cget("text")), str(app.checker.cget("text")))
@@ -909,6 +906,18 @@ class WindowTests(unittest.TestCase):
         app.close_plan()
         self.root.update()
         self.assertTrue(app.drop_zone.winfo_ismapped())
+
+    def test_dropping_files_is_only_offered_where_it_works(self):
+        # drag and drop is windows only: elsewhere the empty tab asks to choose files
+        from plateshift import dnd
+        self.addCleanup(setattr, dnd, "enable", dnd.enable)
+        for works, title in ((True, "Drop 3MF projects here"), (False, "Choose 3MF projects to convert")):
+            with self.subTest(drag_and_drop=works):
+                self.close_window()
+                dnd.enable = lambda *a, works=works, **k: works
+                self.open_window()
+                self.assertTrue(str(self.app.drop_title).startswith(str(self.app.drop_zone)))
+                self.assertEqual(str(self.app.drop_title.cget("text")), title)
 
     def test_missing_profiles_are_said_when_the_printer_is_picked(self):
         app = self.app
@@ -1062,21 +1071,22 @@ class WindowTests(unittest.TestCase):
         # to the main screen's left edge
         left = (-2560, 0, 0, 1440)
         self.addCleanup(swap_gui("monitor_box", lambda root: left))
-        self.root.geometry("800x600+-1800+200")
+        self.root.geometry("800x600")
         self.root.update()
+        width = self.root.winfo_width()
         win = tk.Toplevel(self.root)
+        # where it's asked to go, as a desktop with one screen (macos on ci) moves
+        # windows placed off it back on
+        asked = []
+        win.geometry = asked.append
+        self.root.winfo_x = lambda: -1800
         self.app.centre(win, (400, 300))
-        win.update()
-        x = win.winfo_x()
-        self.assertLess(x, 0)
-        self.assertGreaterEqual(x, left[0])
-        self.assertAlmostEqual(x, self.root.winfo_x() + (self.root.winfo_width() - 400) // 2, delta=2)
+        x = int(asked[-1].split("+")[1])
+        self.assertEqual(x, -1800 + (width - 400) // 2)
         # and one that would hang off that screen's edge is pulled back onto it
-        self.root.geometry("800x600+-500+200")
-        self.root.update()
+        self.root.winfo_x = lambda: -500
         self.app.centre(win, (900, 300))
-        win.update()
-        self.assertLessEqual(win.winfo_x() + 900, left[2])
+        self.assertLessEqual(int(asked[-1].split("+")[1]) + 900, left[2])
         win.destroy()
 
     def test_the_window_stays_within_its_own_screen(self):
@@ -2399,6 +2409,10 @@ class ScreenScaleTests(unittest.TestCase):
             self.assertFalse(gui.make_dpi_aware())   # macos and linux scale tk themselves
         # before any window: windows only takes it before the first one
         order = []
+        # its own settings folder: a PlateShift already open on this computer isn't asked to take over
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        self.addCleanup(swap_gui("_settings_file", lambda: tmp / "settings.json"))
         self.addCleanup(swap_gui("make_dpi_aware", lambda: order.append("told")))
         with mock.patch.object(gui.tk, "Tk", lambda: order.append("window") or (_ for _ in ()).throw(
                     RuntimeError("no window in a test"))):
