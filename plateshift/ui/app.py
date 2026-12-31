@@ -910,7 +910,7 @@ class App(Colours, Options, Printer, Calibrate, Pictures, Texts):
         tk.Label(box, text=headline.split(", opening")[0], fg=OK_COLOUR if ok else FAIL_COLOUR,
                  font=ui_font(11, "bold"), wraplength=self.px(460), justify="left",
                  **({"bg": self.bg} if self.bg else {})).pack(anchor="w", pady=(0, 8))
-        sendable = [r for r in results if r.converted and sendprint.kind_for(r.target.vendor, r.target.key)]
+        sendable = [r for r in results if r.converted and sendprint.offered(r.target)]
         shown = results[:8]
         for item in shown:
             row = ttk.Frame(box)

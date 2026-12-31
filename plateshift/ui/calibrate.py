@@ -163,7 +163,8 @@ class Calibrate:
                         font=ui_font(9, "underline"), **({"bg": self.bg} if self.bg else {}))
         link.pack(side="left")
         link.bind("<Button-1>", lambda e: c["show"](2))
-        self.primary_button(buttons, "Send to the printer", lambda: send_card()).pack(side="right")
+        if sendprint.offered(target):
+            self.primary_button(buttons, "Send to the printer", lambda: send_card()).pack(side="right")
         ttk.Button(buttons, text="Save the card…", command=lambda: save_card()).pack(side="right", padx=(0, 6))
 
         def card() -> calibration.Card | None:

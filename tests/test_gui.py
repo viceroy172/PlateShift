@@ -2029,6 +2029,38 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: len(calls) == 2 and "all 2" in str(v["status"].cget("text")))
         self.assertEqual([c[0] for c in calls], ["Robot - K1 - plate 1.gcode", "Robot - K1 - plate 2.gcode"])
 
+    def buttons_in(self, window) -> list[str]:
+        out = []
+
+        def walk(w):
+            if w.winfo_class() in ("TButton", "Button"):
+                out.append(str(w.cget("text")))
+            for child in w.winfo_children():
+                walk(child)
+        walk(window)
+        return out
+
+    def test_send_is_only_offered_where_a_slicer_can_slice_for_it(self):
+        # sending slices first, and creality print can't from the command line
+        from plateshift.printers import BY_KEY
+        app = self.app
+        for key, offered in (("k1max", True), ("k2", True), ("sparkxi8", False), ("k1c2025cfs", False)):
+            app.results = [made(self.tmp / "Robot.3mf", BY_KEY[key])]
+            app.show_results("Done", True)
+            self.assertEqual("Send to printer…" in self.buttons_in(app.results_window), offered, key)
+            app.results_window.destroy()
+
+    def test_a_calibration_card_is_only_saved_where_it_cant_be_sent(self):
+        from plateshift.printers import BY_KEY
+        app = self.app
+        for key, offered in (("c5p", True), ("k1max2025cfs", False)):
+            app.target = lambda key=key: BY_KEY[key]
+            app.calibrate()
+            words = self.buttons_in(app.calibrate_window)
+            self.assertIn("Save the card…", words)
+            self.assertEqual("Send to the printer" in words, offered, key)
+            app.calibrate_window.destroy()
+
     def test_results_window_has_buttons_for_each_file(self):
         app = self.app
         target = Target("k1", "Creality Test", "Creality", MACHINE, "0.20mm Standard @T", 1, "K1")

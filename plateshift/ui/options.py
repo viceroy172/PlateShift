@@ -195,7 +195,7 @@ class Options:
                                 text="⚠ not found" if isinstance(exc, FileNotFoundError) else "✓ found",
                                 foreground=WARN_COLOUR if isinstance(exc, FileNotFoundError) else OK_COLOUR))
             host = (hosts.get(target.key) or {}).get("host", "")
-            networked = bool(sendprint.kind_for(target.vendor, target.key) or camera.kind_for(target))
+            networked = sendprint.offered(target) or camera.kind_for(target) is not None
             if not networked:
                 status = "sending not offered"
             elif not host:

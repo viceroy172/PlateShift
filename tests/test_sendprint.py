@@ -380,5 +380,15 @@ class SendTests(unittest.TestCase):
         self.assertIsNone(sendprint.kind_for("Prusa"))
 
 
+class OfferedTests(unittest.TestCase):
+    def test_not_for_printers_nothing_can_slice_for(self):
+        from plateshift.printers import BY_KEY
+        cant = {k for k, t in BY_KEY.items() if t.vendor == "Creality" and not sendprint.offered(t)}
+        self.assertEqual(cant, {"k1c2025cfs", "k1max2025cfs", "sparkxi8"})
+        self.assertTrue(sendprint.offered(BY_KEY["c5p"]))
+        self.assertFalse(sendprint.offered(BY_KEY["g4"]))    # not tried yet
+        self.assertFalse(sendprint.offered(BY_KEY["u1"]))
+
+
 if __name__ == "__main__":
     unittest.main()

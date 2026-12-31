@@ -24,6 +24,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .slicers import CAN_TEST
+
 TIMEOUT = 10          # seconds to wait for a reply
 UPLOAD_TIMEOUT = 300  # big files on slow wifi
 
@@ -53,6 +55,12 @@ def kind_for(vendor: str, key: str = "") -> str | None:
     if key in UNTRIED:
         return None
     return {"Flashforge": "flashforge", "Creality": "creality"}.get(vendor)
+
+
+def offered(target) -> bool:
+    """whether a print can be sent to this printer: PlateShift speaks its protocol, and a
+    slicer with its profiles can slice in the background, which sending needs first"""
+    return kind_for(target.vendor, target.key) is not None and any(s in CAN_TEST for s in target.slicers)
 
 
 def _host(host: str) -> str:
