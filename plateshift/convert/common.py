@@ -7,6 +7,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 from ..printers import Target
 
@@ -25,6 +26,20 @@ GCODE_ENTRY = re.compile(r"^Metadata/plate_\d+\.gcode(\.md5)?$", re.IGNORECASE)
 # real projects are tens of mb; these only stop zip bombs
 MAX_ENTRY_BYTES = 2_000_000_000
 MAX_TOTAL_BYTES = 4_000_000_000
+
+_BARE_AMPERSAND = re.compile(r"&(?!#\d+;|#x[0-9a-fA-F]+;|\w+;)")
+
+
+def repaired(xml: str) -> str:
+    """a font called "&Something" is written as it is by some slicers, which no xml reader takes"""
+    return _BARE_AMPERSAND.sub("&amp;", xml)
+
+
+def settings_root(xml: str) -> ET.Element:
+    """model_settings.config, parsed. orcaslicer and those built on it write <slic3rpe:text>
+    for editable text without ever saying what slic3rpe is"""
+    return ET.fromstring(re.sub(r"<(/?)slic3rpe:", r"<\1", repaired(xml)))
+
 
 # copied from the source project; speeds/temps come form the target preset
 KEEP_PROCESS = (
@@ -150,6 +165,10 @@ class ConvertOptions:
     plates: list[int] | None = None         # plate numbers (from 1) to keep; default all
     prices: dict[str, float] = field(default_factory=dict)    # filament preset -> price per kg
     pause_swaps: bool = False               # pause to swap spools rather than merge colours
+    texts: dict[str, str] = field(default_factory=dict)       # text.Editable.key -> what it says instead
+    font_files: dict[str, Path] = field(default_factory=dict)   # font name -> its file, when not installed
+    text_fit: str = "size"                  # new text: letters the same "size", "shrink" to be no
+    #                                         wider than the old, or the same "width" either way
 
 
 @dataclass

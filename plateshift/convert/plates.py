@@ -8,10 +8,10 @@ import math
 import re
 import zipfile
 from pathlib import Path
-from xml.etree import ElementTree as ET
 
 from .. import fit, heights, preview, render
 from ..printers import Target
+from . import text
 from .archive import _open, _plain_errors, _read_models
 from .common import (
     CUSTOM_GCODE,
@@ -24,6 +24,8 @@ from .common import (
     _as_float,
     _as_list,
     _plain_colour,
+    repaired,
+    settings_root,
 )
 
 
@@ -79,7 +81,7 @@ def unique_output(path: Path) -> Path:
 def _plate_of_instances(model_settings: str | None) -> tuple[dict[tuple[str, str], int], int]:
     if not model_settings:
         return {}, 1
-    root = ET.fromstring(model_settings)
+    root = settings_root(model_settings)
     plates = root.findall("plate")
     where = {}
     for index, plate in enumerate(plates):
@@ -98,7 +100,7 @@ def _object_names(model_settings: str | None) -> dict[str, str]:
     if not model_settings:
         return {}
     names = {}
-    for obj in ET.fromstring(model_settings).findall("object"):
+    for obj in settings_root(model_settings).findall("object"):
         for m in obj.findall("metadata"):
             if m.get("key") == "name":
                 names[obj.get("id", "")] = m.get("value", "")
@@ -162,7 +164,7 @@ _ITEM_LINE = re.compile(r"([ \t]*)(<item\b[^>]*>)([ \t]*\r?\n)?")
 def _plate_names(model_settings: str | None) -> list[str]:
     if not model_settings:
         return ["Plate 1"]
-    plates = ET.fromstring(model_settings).findall("plate")
+    plates = settings_root(model_settings).findall("plate")
     names = []
     for index, plate in enumerate(plates, start=1):
         meta = {m.get("key"): m.get("value") or "" for m in plate.findall("metadata")}
@@ -177,6 +179,54 @@ def plate_names(source: Path) -> list[str]:
     with _plain_errors(source.name), _open(source) as zin:
         settings = zin.read(MODEL_SETTINGS).decode("utf-8") if MODEL_SETTINGS in zin.namelist() else None
         return _plate_names(settings)
+
+
+def design_texts(source: Path) -> tuple[list[text.Editable], dict[str, str]]:
+    """the text in a project that may be changed while converting, with the plates it's on,
+    and the project's models (to check a font against)"""
+    source = Path(source)
+    with _plain_errors(source.name), _open(source) as zin:
+        settings = repaired(zin.read(MODEL_SETTINGS).decode("utf-8")) if MODEL_SETTINGS in zin.namelist() else None
+        if not settings or ("<text_info" not in settings and "<slic3rpe:text" not in settings):
+            return [], {}
+        models = _read_models(zin)
+        found = text.find(models, settings)
+        plate_of, _ = _plate_of_instances(settings)
+        for item in found:
+            owners = {o for o, _ in item.parts}
+            item.plates = sorted({p + 1 for (o, _), p in plate_of.items() if o in owners})
+        used = {item.key.rsplit("#", 1)[0] for item in found}
+        return (_in_reading_order(found, {n: xml for n, xml in models.items() if n in used or n == MAIN_MODEL},
+                                  plate_of),
+                {n: xml for n, xml in models.items() if n in used})
+
+
+ROW = 5.0    # mm: texts closer than this up and down are side by side
+
+
+def _in_reading_order(found: list[text.Editable], models: dict[str, str], plate_of: dict) -> list[text.Editable]:
+    """plate by plate, and on each from the back of the bed to the front, left to right: as
+    the plate's picture shows them. one that's on no plate comes last"""
+    spots: dict[str, tuple[int, float, float]] = {}    # plate, -y, x of each text's first copy
+    try:
+        objects = fit._parse_all(models)
+        for oid, plate, matrix, _ in fit._items(models, MAIN_MODEL, plate_of, objects):
+            for (where, number), at in fit._placed(objects, (MAIN_MODEL, oid), matrix):
+                low, high = objects[(where, number)][1]
+                x, y, _ = fit._apply(at, [(a + b) / 2 for a, b in zip(low, high, strict=True)])
+                key = f"{where}#{number}"
+                spots[key] = min(spots.get(key, (plate, -y, x)), (plate, -y, x))
+    except (ValueError, KeyError):
+        pass    # by plate alone
+    nowhere = (len(plate_of) + 1, 0.0, 0.0)
+    placed = sorted(found, key=lambda t: spots.get(t.key, (t.plates[0] - 1, 0.0, 0.0) if t.plates else nowhere))
+    order, row, last = {}, 0, None
+    for item in placed:
+        plate, y, x = spots.get(item.key, nowhere)
+        if last is None or plate != last[0] or y - last[1] > ROW:
+            row, last = row + 1, (plate, y)
+        order[item.key] = (row, x)
+    return sorted(placed, key=lambda t: order[t.key])
 
 
 def first_layer_into(profiles: str, first: float) -> str:

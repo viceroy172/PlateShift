@@ -118,6 +118,7 @@ from .plates import (  # noqa: F401
     _remap_numbers,
     _renumber_blocks,
     default_output,
+    design_texts,
     first_layer_into,
     parse_plates,
     plate_names,

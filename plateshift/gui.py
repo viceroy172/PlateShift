@@ -12,11 +12,12 @@ from .ui import common as _common
 from .ui import options as _options
 from .ui import pictures as _pictures
 from .ui import printer as _printer
+from .ui import texts as _texts
 
 # a module's own particulars stay its own; everything else, __version__ included, is shared
 _OWN = {"__name__", "__doc__", "__file__", "__spec__", "__loader__", "__package__", "__cached__",
         "__builtins__", "__annotations__", "__path__"}
-for _module in (_common, _colours, _options, _printer, _calibrate, _pictures, _app):
+for _module in (_common, _colours, _options, _printer, _calibrate, _pictures, _texts, _app):
     globals().update({k: v for k, v in vars(_module).items() if k not in _OWN})
 del _module
 

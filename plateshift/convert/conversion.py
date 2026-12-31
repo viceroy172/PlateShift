@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import re
 import shutil
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from .. import changes, fit, heights, paint, prusa, units
+from .. import changes, fit, heights, paint, prusa, render, units
 from ..printers import Target
 from ..profiles import ProfileLibrary
 from .archive import _model_entries, _open, _plain_errors, _read_project
@@ -37,6 +38,7 @@ from .common import (
     _first,
     _plain_colour,
     mix_slicer,
+    repaired,
 )
 from .mixes import _unmixed, plan_mixes
 from .planning import _group, _lead, with_merge
@@ -71,6 +73,7 @@ from .project import (
     analyse,
 )
 from .settings import _rewrite_settings
+from .text import change, editable, find
 from .tower import (
     _clear_prime_towers,
     _fit_prime_towers,
@@ -92,11 +95,15 @@ class _Conversion:
         self.renames: dict[str, str] = {}   # entry -> the name it's written under
         self.models = {name: zin.read(name).decode("utf-8") for name in _model_entries(zin)}
         self.touched: set[str] = set()
+        self.together: set[frozenset[str]] | None = None    # objects the design overlaps
         self.report = Report(source, output, "", "")
         self._to_millimetres()
         self.model_settings = (zin.read(MODEL_SETTINGS).decode("utf-8")
                                if MODEL_SETTINGS in self.entries else None)
         self.model_settings_changed = False
+        if self.model_settings is not None and (fixed := repaired(self.model_settings)) != self.model_settings:
+            self.model_settings = fixed
+            self.model_settings_changed = True
         self.mixes: list[Mix] = []
 
     def _to_millimetres(self) -> None:
@@ -368,6 +375,32 @@ class _Conversion:
                                       lambda i: _plate_centre(i, columns, new_box), new_box)
         except (ValueError, KeyError, IndexError, ET.ParseError):
             return
+        self.shift_items(shifts)
+
+    def clear_neighbours(self, changed: set[str], new_box, plate_of, plate_count) -> None:
+        """a longer or taller name can run into the object beside it, which slicers refuse"""
+        if not changed or self.together is None:
+            return
+        columns = _plate_columns(plate_count)
+        try:
+            moves, stuck = fit.clear_moves(self.models, MAIN_MODEL, plate_of,
+                                           lambda i: _plate_centre(i, columns, new_box), new_box, changed,
+                                           self.together)
+        except (ValueError, KeyError, IndexError):
+            return
+        self.shift_items(moves)
+        items = [dict(_ATTR.findall(tag)).get("objectid", "") for tag in _ITEM.findall(self.models[MAIN_MODEL])]
+        said = {o: " ".join(t.text.split()) for t in find(self.models, self.model_settings) for o, _ in t.parts}
+        for index, (dx, dy) in moves.items():
+            self.report.extra.append(f'Moved "{said.get(items[index], "")}" {round(math.hypot(dx, dy))} mm on its '
+                                     "plate: with the new text it ran into the object next to it")
+        for index, plate in stuck.items():
+            self.report.warnings.append(f'"{said.get(items[index], "")}" now runs into another object on plate '
+                                        f"{plate + 1} and there's no room to move it; move it in the slicer, or "
+                                        "make the text smaller")
+
+    def shift_items(self, shifts: dict[int, tuple[float, float]]) -> None:
+        """move build items, by their number"""
         if not shifts:
             return
         count = -1
@@ -389,6 +422,76 @@ class _Conversion:
 
         self.models[MAIN_MODEL] = _ITEM.sub(shift, self.models[MAIN_MODEL])
         self.touched.add(MAIN_MODEL)
+
+    def change_text(self, wanted: dict[str, str], files: dict[str, Path], width: str) -> set[str]:
+        """other words in the design's text. returns the objects they're in"""
+        if not wanted or self.model_settings is None:
+            return set()
+        before = dict(self.models)
+        fresh, self.model_settings, done = change(self.models, self.model_settings, wanted, files, width)
+        if done and MAIN_MODEL in before:
+            try:
+                self.together = fit.crossing(before, MAIN_MODEL, _plate_of_instances(self.model_settings)[0],
+                                             {o for c in done for o in c.objects})
+            except (ValueError, KeyError, IndexError):
+                self.together = None    # can't tell: nothing is moved
+        self.models.update(fresh)
+        self.touched |= set(fresh)
+        self.model_settings_changed = self.model_settings_changed or bool(done)
+        for c in done:
+            old, new = " ".join(c.old.split()), " ".join(c.new.split())
+            self.report.extra.append(f'Text changed: "{old}" is now "{new}" ({c.font})'
+                                     + (f", letters {round(100 * c.factor)}% of their old size"
+                                        if abs(c.factor - 1) > 0.005 else ""))
+            shared = any(len(re.findall(r"<part ", o)) > 1 for i in c.objects for o in re.findall(
+                rf'<object id="{re.escape(i)}">.*?</object>', self.model_settings, re.DOTALL))
+            if shared and c.widths[1] < c.widths[0] * 0.95:
+                # an ornament's name may be held up by its two ends
+                self.report.warnings.append(f'"{new}" is narrower than "{old}": check in the slicer that it still '
+                                            "touches the rest of the design, or keep the old width")
+            if c.widths[1] > c.widths[0] * 1.02:
+                wider = round(100 * (c.widths[1] / c.widths[0] - 1))
+                self.report.warnings.append(f'"{new}" is {wider}% wider than "{old}": check in the slicer that '
+                                            "it still fits the design")
+        return {o for c in done for o in c.objects}
+
+    def redraw_pictures(self, objects: set[str], plate_of: dict, settings: dict) -> None:
+        """the pictures of plates whose text changed still say the old name: new ones"""
+        plates = sorted({p for (oid, _), p in plate_of.items() if oid in objects})
+        colours = [_plain_colour(c) for c in _as_list(settings.get("filament_colour"))]
+        now = {self.renames.get(n, n): n for n in self.entries if self.replacements.get(n, b"") is not None}
+        events = heights.layer_events(self.current(CUSTOM_GCODE) if CUSTOM_GCODE in self.entries else None)
+        for plate in plates:
+            name = f"Metadata/plate_{plate + 1}.png"
+            names = {name: render.SIZE, f"Metadata/plate_{plate + 1}_small.png": 128,
+                     f"Metadata/plate_no_light_{plate + 1}.png": render.SIZE}
+            if not any(n in now for n in names):
+                continue
+            tris = render.triangles(self.models, MAIN_MODEL, self.model_settings, plate_of, plate, events.get(plate))
+            for n, size in names.items():
+                if n in now and (picture := render.draw(tris, colours, size)):
+                    self.replacements[now[n]] = picture
+
+    def keep_text(self) -> None:
+        """names and other text in the design can still be changed in the slicer"""
+        if self.model_settings is None:
+            return
+        ms, found = editable(self.models, self.model_settings)
+        if ms != self.model_settings:
+            self.model_settings = ms
+            self.model_settings_changed = True
+
+        def quoted(names: list[str]) -> str:
+            names = [f'"{" ".join(n.split())}"' for n in dict.fromkeys(names)]
+            return ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
+        if found.texts:
+            fonts = ", ".join(sorted({t.font for t in found.texts if t.font}))
+            self.report.extra.append(
+                f"Text you can still change in the slicer: {quoted([t.text for t in found.texts])}"
+                + (f" (needs the font installed: {fonts})" if fonts else ""))
+        if found.left:
+            self.report.warnings.append(
+                f"the text {quoted(found.left)} prints as designed, but can't be changed in the slicer")
 
     def fit_layer_profiles(self, settings: dict) -> None:
         name = prusa.BAMBU_LAYERS
@@ -593,6 +696,7 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         keep = _kept_plates(plates, plate_count)
         together = keep if keep is not None else list(range(plate_count))
         numbers, job.mixes = plan_mixes(plan) if mix_slicer(target) else ({}, [])
+        renamed = job.change_text(o.texts, o.font_files, o.text_fit)
         settings = _rewrite_settings(src, lib, target, overrides or {}, plan, job.report, colours,
                                      process, keep_design, job.mixes, keep_speeds)
         _set_prices(settings, prices or {}, job.report)
@@ -618,14 +722,18 @@ def convert(source: Path, output: Path, target: Target, lib: ProfileLibrary,
         job.recolour(plan, numbers)
         job.drop_plate_maps()
         job.relocate(settings, old_box, new_box, plate_of, plate_count)
+        job.clear_neighbours(renamed, new_box, plate_of, plate_count)
         _fit_prime_towers(settings, new_box, plate_count, max(plan.merge))
         job.clear_prime_towers(settings, new_box, plate_of, plate_count, max(plan.merge))
         if found:   # after the towers have settled, the pauses park over them
             job.write_pauses(found, plan, settings, _tower_parks(settings, plate_count, max(plan.merge)))
         job.fit_layer_profiles(settings)
+        job.keep_text()
         job.relabel(src, settings)
         job.check_fit(settings, new_box, plate_of, plate_count)
         job.drop_gcode()
+        if renamed:
+            job.redraw_pictures(renamed, plate_of, settings)
         job.write(settings)
         r = job.report
         r.changes = (changes.kept_over_profile(src, r.process_values, set(r.kept))

@@ -170,6 +170,7 @@ class Colours:
         self.split_offer = None
         self.swap_frame.pack(fill="x")
         self.check_swaps(source, target, plan)
+        self.show_texts(source, plan)
 
         note = target.note or ("Colours sharing a toolhead print in that toolhead's filament."
                                if target.toolheads > 1 else "")

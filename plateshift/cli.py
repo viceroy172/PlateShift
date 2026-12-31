@@ -9,8 +9,8 @@ import tempfile
 from pathlib import Path
 
 from . import REPO_URL, __version__, calibration, changes, colordb, colourmatch, colourprint, inputs, pipeline
-from .convert import (SPLIT, ConversionError, ConvertOptions, analyse, parse_plates, plate_names, process_choices,
-                      default_output, swap_layout, unique_output)
+from .convert import (SPLIT, ConversionError, ConvertOptions, analyse, design_texts, parse_plates, plate_names,
+                      process_choices, default_output, swap_layout, unique_output)
 from .price import cost_lines, parse_price, regional_currency
 from .printers import BY_KEY, TARGETS
 from .profiles import ProfileLibrary, locate, user_preset_dirs
@@ -44,6 +44,35 @@ def _parse_price(text: str) -> tuple[str, float]:
     if not name.strip() or price is None:
         raise argparse.ArgumentTypeError('use "PRESET=PRICE PER KG", e.g. "Generic PLA @FF C5P=350"')
     return name.strip(), price
+
+
+def _parse_text(text: str) -> tuple[str, str]:
+    old, sep, new = text.partition("=")
+    if not sep or not old.strip() or not new.strip():
+        raise argparse.ArgumentTypeError('use "OLD=NEW", e.g. "Victoria=Emma"')
+    return old.strip(), new.strip()
+
+
+def _parse_font(text: str) -> tuple[str, Path]:
+    name, sep, file = text.partition("=")
+    if not sep or not name.strip() or not Path(file.strip()).is_file():
+        raise argparse.ArgumentTypeError('use "FONT=FILE", e.g. "Pacifico=Pacifico-Regular.ttf"')
+    return name.strip(), Path(file.strip())
+
+
+def _chosen_texts(source: Path, wanted: list[tuple[str, str]]) -> dict[str, str]:
+    """each text's key and its new words, for --text"""
+    if not wanted:
+        return {}
+    found, _ = design_texts(source)
+    out = {}
+    for old, new in wanted:
+        keys = [t.key for t in found if " ".join(t.text.split()) == " ".join(old.split())]
+        if not keys:
+            there = ", ".join(dict.fromkeys(f'"{" ".join(t.text.split())}"' for t in found))
+            raise ConversionError(f'there is no text "{old}" to change' + (f"; it has {there}" if there else ""))
+        out.update(dict.fromkeys(keys, new))
+    return out
 
 
 def _parse_merge(text: str) -> dict[int, int]:
@@ -91,6 +120,13 @@ def build_parser() -> argparse.ArgumentParser:
                       help="convert only these plates, renumbered from 1 (default: all of them)")
     conv.add_argument("--split", action="store_true",
                       help="save each plate as its own file, '... - plate 2.3mf'")
+    conv.add_argument("--text", action="append", type=_parse_text, default=[], metavar='"OLD=NEW"',
+                      help="change a name or other text in the design, keeping its font, size and place")
+    conv.add_argument("--font-file", action="append", type=_parse_font, default=[], metavar='"FONT=FILE"',
+                      help="the .ttf file of a font the text needs, when it isn't installed")
+    conv.add_argument("--text-fit", choices=("size", "shrink", "width"), default="size",
+                      help="letters the same size as the old (default), smaller when the new text would be "
+                           "wider, or always as wide as the old text")
     conv.add_argument("--pause-swap", action="store_true",
                       help="when there are more colours than toolheads, keep them all by pausing to "
                            "swap a spool where colours never print at the same height")
@@ -217,6 +253,9 @@ def _inspect(path: Path, target, lib) -> int:
     names = plate_names(path)
     if len(names) > 1:
         print(f"  {len(names)} plates: " + ", ".join(names))
+    for item in design_texts(path)[0]:
+        on = f", plate {', '.join(map(str, item.plates))}" if len(names) > 1 and item.plates else ""
+        print(f'  text "{" ".join(item.text.split())}" ({item.font}{on})')
     for f, t in zip(plan.filaments, plan.merge, strict=True):
         use = (f"{100 * f.usage / total:3.0f}%" if f.usage else "used") if f.used else "unused"
         print(f"  colour {f.index} {f.colour} {use:>6}  {f.name} ({f.type}) -> {word} {t}")
@@ -291,7 +330,8 @@ def _convert(args, target, lib) -> int:
         target, lib,
         ConvertOptions(overrides=dict(args.filament), colours=dict(args.colour), process=args.process,
                        keep_design=args.keep_design, keep_speeds=args.keep_speeds, plates=args.plates,
-                       prices=dict(args.price), pause_swaps=args.pause_swap),
+                       prices=dict(args.price), pause_swaps=args.pause_swap,
+                       font_files=dict(args.font_file), text_fit=args.text_fit),
         split=args.split, folder=args.output if one_file is None else None,
         overwrite=args.overwrite, load_sheet=args.load_sheet, tester=tester)
     told = _Printed(args)
@@ -299,6 +339,7 @@ def _convert(args, target, lib) -> int:
     for source in args.files:
         try:
             plan = analyse(source, target, lib)
+            texts = _chosen_texts(source, args.text)
             merge = None
             if args.pause_swap and not args.merge:
                 if swap_layout(source, target, plan):
@@ -315,7 +356,7 @@ def _convert(args, target, lib) -> int:
         outputs = {}
         if one_file is not None:   # -o file.3mf: that name, kept apart from an earlier one unless --overwrite
             outputs[source] = one_file if args.split or args.overwrite else unique_output(one_file)
-        job = dataclasses.replace(base, options=dataclasses.replace(base.options, plan=plan, merge=merge),
+        job = dataclasses.replace(base, options=dataclasses.replace(base.options, plan=plan, merge=merge, texts=texts),
                                   outputs=outputs)
         failures += sum(not r.ok for r in pipeline.run_file(source, job, told))
     return 1 if failures else 0

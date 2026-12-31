@@ -71,9 +71,10 @@ from .common import (
 )
 from .options import Options
 from .printer import Printer
+from .texts import Texts
 
 
-class App(Colours, Options, Printer, Calibrate, Pictures):
+class App(Colours, Options, Printer, Calibrate, Pictures, Texts):
     def __init__(self, root: tk.Tk, initial_files: list[Path]):
         self.root = root
         self.libraries: dict[str, ProfileLibrary] = {}
@@ -736,7 +737,8 @@ class App(Colours, Options, Printer, Calibrate, Pictures):
 
     def run(self, files: list[Path], plan=None, merge=None, overrides=None, colours=None, target=None,
             outputs: dict[Path, Path] | None = None, plates: list[int] | None = None, split: bool = False,
-            pause_swaps: bool = False, as_made: bool = False):
+            pause_swaps: bool = False, as_made: bool = False, texts: dict[str, str] | None = None,
+            text_fit: str = "size"):
         # plates: the ones to keep (all when None); split: a file for each of them. as_made: the
         # file's own print settings (a colour print's thin layers), not the print profile chosen
         # a plan is only valid for the printer it was made for
@@ -746,7 +748,8 @@ class App(Colours, Options, Printer, Calibrate, Pictures):
             overrides=overrides or {}, merge=merge, plan=plan if len(files) == 1 else None, colours=colours or {},
             process=self.chosen_process() if target.key == self.target().key and not as_made else None,
             keep_design=self.keep_design.get(), keep_speeds=self.keep_speeds.get(), plates=plates,
-            prices=dict(self.prices), pause_swaps=pause_swaps)
+            prices=dict(self.prices), pause_swaps=pause_swaps, texts=dict(texts or {}),
+            font_files=dict(getattr(self, "font_files", {})), text_fit=text_fit)
         tester = self.tester if testing else None
         sheets, currency = self.settings.get("load_sheet", True), self.currency_symbol()
         self.run_files = list(files)

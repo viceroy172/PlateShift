@@ -615,6 +615,213 @@ class WindowTests(unittest.TestCase):
         tick.invoke()  # untick plate 2
         self.assertEqual(app.chosen_plates(), [1, 3])
 
+    def named_project(self, *words, installed: bool = False):
+        """a design with text in it, and the file of the font it's in"""
+        from make_font import make_font
+        from test_letters import text_project
+
+        from plateshift import fonts
+        file = make_font(self.tmp / "block.ttf")
+        real, folder = fonts.folders, self.tmp / "fonts"
+        folder.mkdir()
+        if installed:
+            make_font(folder / "block.ttf")
+        real_own, own = fonts.own_folder, self.tmp / "own"
+        fonts.own_folder = lambda: own
+        self.addCleanup(setattr, fonts, "own_folder", real_own)
+        fonts.folders = lambda: [folder, own]    # not this computer's own
+        fonts._installed.cache_clear()
+        self.addCleanup(fonts._installed.cache_clear)
+        self.addCleanup(setattr, fonts, "folders", real)
+        return text_project(self.tmp / "names.3mf", fonts.Font(file), list(words)), file
+
+    def type_text(self, index: int, words: str):
+        entry = self.app.text_boxes[self.app.texts[index].key]
+        entry.delete("1.0", "end")
+        entry.insert("1.0", words)
+
+    def converted_texts(self):
+        from plateshift.convert import design_texts
+        app = self.app
+        app.convert_plan()
+        self.wait(lambda: not app.busy)
+        self.assertTrue(app.results and app.results[0].converted, app.results)
+        return [t.text for t in design_texts(app.results[0].output)[0]]
+
+    def test_a_name_in_the_design_can_be_changed(self):
+        app = self.app
+        app.printer.set(FOUR.label)
+        source, _ = self.named_project("LO", "TO", installed=True)
+        app.handle_files([source])
+        self.wait(lambda: self.panel_ready() and app.text_boxes)
+        self.assertEqual(app.font_buttons, {})        # its font is here: nothing to choose
+        self.type_text(1, "TOLL")
+        self.assertEqual(self.converted_texts(), ["LO", "TOLL"])
+
+    def test_a_missing_font_is_chosen_from_a_file_and_remembered(self):
+        from make_font import make_font
+        app = self.app
+        app.printer.set(FOUR.label)
+        source, file = self.named_project("LO")
+        app.handle_files([source])
+        self.wait(lambda: self.panel_ready() and app.text_boxes)
+        entry = next(iter(app.text_boxes.values()))
+        self.assertEqual(str(entry.cget("state")), "disabled")
+        self.assertEqual(list(app.font_buttons), ["Test Block"])
+        app.use_font("Test Block", make_font(self.tmp / "wide.ttf", wide=1.2))    # the wrong one
+        self.assertIn("different shape", app.text_note.cget("text"))
+        self.assertEqual(str(entry.cget("state")), "disabled")
+        app.use_font("Test Block", file)
+        self.assertEqual((str(entry.cget("state")), app.font_buttons, app.text_note.cget("text")), ("normal", {}, ""))
+        self.assertEqual(app.settings["font_files"], {"Test Block": str(file)})
+        self.type_text(0, "TO")
+        self.assertEqual(self.converted_texts(), ["TO"])
+
+    def test_tab_goes_through_the_names_in_plate_order(self):
+        app = self.app
+        app.printer.set(FOUR.label)
+        source, _ = self.named_project("LO", "TO", "IO", "LL", "OL", "OT", installed=True)
+        app.handle_files([source])
+        self.wait(lambda: self.panel_ready() and app.text_boxes)
+        at = first = app.text_boxes[app.texts[0].key]
+        seen = []
+        for _ in app.texts:
+            seen.append(at.get("1.0", "end-1c"))
+            at = at.tk_focusNext()
+        self.assertEqual(seen, ["LO", "TO", "IO", "LL", "OL", "OT"])
+        self.assertIsNot(at, first)
+
+    def selected(self, entry) -> str:
+        return entry.get("sel.first", "sel.last") if entry.tag_ranges("sel") else ""
+
+    def name_boxes(self, *words):
+        app = self.app
+        app.printer.set(FOUR.label)
+        source, _ = self.named_project(*words, installed=True)
+        app.handle_files([source])
+        self.wait(lambda: self.panel_ready() and app.text_boxes)
+        self.root.update()
+        return [app.text_boxes[t.key] for t in app.texts]
+
+    def test_going_to_a_name_selects_it_so_typing_replaces_it(self):
+        first, second = self.name_boxes("LO", "TO")
+        first.focus_force()
+        self.root.update()
+        first.event_generate("<Tab>")
+        self.root.update()
+        self.assertEqual(self.selected(second), "TO")
+        second.event_generate("<KeyPress>", keysym="I", when="now")
+        self.assertEqual(second.get("1.0", "end-1c"), "I")
+        second.event_generate("<Shift-Tab>")
+        self.root.update()
+        self.assertEqual(self.selected(first), "LO")
+
+    def click(self, entry, x=6, drag=0):
+        entry.event_generate("<ButtonPress-1>", x=x, y=8)
+        if drag:
+            entry.event_generate("<B1-Motion>", x=x + drag, y=8)
+        entry.event_generate("<ButtonRelease-1>", x=x + drag, y=8)
+        self.root.update()
+
+    def test_the_first_click_selects_the_name_and_the_next_puts_the_cursor(self):
+        first, second = self.name_boxes("LO", "TO")
+        first.focus_force()
+        self.root.update()
+        self.click(second, x=60, drag=2)      # a hand that isn't quite still
+        self.assertEqual(self.selected(second), "TO")
+        self.assertIs(self.root.focus_get(), second)
+        self.click(second, x=3)
+        self.assertEqual(self.selected(second), "")
+        self.assertEqual(second.index("insert"), "1.0")
+
+    def test_texts_on_the_same_plate_are_numbered(self):
+        from plateshift.convert.text import Editable
+        found = [Editable(str(i), "x", "f", plates=p) for i, p in enumerate(([1], [1], [2], [], [3, 4]))]
+        self.assertEqual(self.gui.plate_labels(found),
+                         ["Plate 1 (1 of 2)", "Plate 1 (2 of 2)", "Plate 2", "", "Plate 3, 4"])
+
+    def download_ready(self, answer: bool, reply):
+        """a design whose font isn't here, with the question answered and google played by `reply`"""
+        app = self.app
+        app.printer.set(FOUR.label)
+        source, file = self.named_project("LO")
+        asked, fetched = [], []
+        self.addCleanup(swap_gui("messagebox", type("Box", (), {
+            "askyesno": staticmethod(lambda title, text, **k: asked.append(text) or answer),
+            "showinfo": staticmethod(lambda title, text, **k: asked.append(text))})))
+        real = self.gui.fontdownload.fetch
+        self.gui.fontdownload.fetch = lambda name: fetched.append(name) or reply(file)
+        self.addCleanup(setattr, self.gui.fontdownload, "fetch", real)
+        app.handle_files([source])
+        self.wait(lambda: self.panel_ready() and app.text_boxes)
+        return asked, fetched
+
+    def test_a_font_is_only_downloaded_after_a_yes(self):
+        app = self.app
+        asked, fetched = self.download_ready(False, lambda f: [f.read_bytes()])
+        self.assertEqual((asked, fetched), ([], []))      # finding it missing sends nothing
+        app.download_font("Test Block")
+        self.assertEqual(fetched, [])                     # nor does a no
+        self.assertIn("Google Fonts", asked[0])
+        self.assertIn("internet", asked[0])
+        self.assertIn("Test Block", asked[0])
+
+    def test_a_downloaded_font_is_kept_and_used(self):
+        app = self.app
+        _, fetched = self.download_ready(True, lambda f: [f.read_bytes()])
+        app.download_font("Test Block")
+        self.wait(lambda: not app.font_buttons)
+        self.assertEqual(fetched, ["Test Block"])
+        self.assertTrue(list((self.tmp / "own").glob("*.ttf")))
+        self.type_text(0, "TO")
+        self.assertEqual(self.converted_texts(), ["TO"])
+
+    def test_a_download_that_isnt_the_designs_font_isnt_kept(self):
+        from make_font import make_font
+        app = self.app
+        self.download_ready(True, lambda f: [make_font(self.tmp / "w.ttf", wide=1.2).read_bytes()])
+        app.download_font("Test Block")
+        self.wait(lambda: "different" in app.text_note.cget("text"))
+        self.assertFalse(list((self.tmp / "own").glob("*.ttf")))
+        self.assertIn("Test Block", app.font_buttons)
+
+    def test_a_font_google_hasnt_got_offers_a_web_search(self):
+        app = self.app
+        opened = []
+        self.addCleanup(swap_gui("webbrowser", type("Web", (), {"open": staticmethod(opened.append)})))
+        asked, _ = self.download_ready(True, lambda f: [])
+        app.download_font("Test Block")
+        self.wait(lambda: opened)
+        self.assertIn("browser", asked[-1])
+        self.assertIn("Test+Block", opened[0])
+
+    def test_no_internet_says_so(self):
+        def fail(f):
+            raise OSError("no route")
+        self.download_ready(True, fail)
+        self.app.download_font("Test Block")
+        self.wait(lambda: "couldn't be reached" in self.app.text_note.cget("text"))
+        self.assertEqual(str(self.app.font_buttons["Test Block"].cget("state")), "normal")
+
+    def test_text_that_cant_be_drawn_keeps_the_panel_open(self):
+        app = self.app
+        app.printer.set(FOUR.label)
+        source, _ = self.named_project("LO", installed=True)
+        app.handle_files([source])
+        self.wait(lambda: self.panel_ready() and app.text_boxes)
+        self.type_text(0, "ZOO")
+        app.convert_plan()
+        self.assertFalse(app.busy)
+        self.assertIsNotNone(app.plan)
+        self.assertIn("has no Z", app.text_note.cget("text"))
+
+    def test_a_design_without_text_has_no_text_panel(self):
+        app = self.app
+        app.handle_files([self.three_plates()])
+        self.wait(self.panel_ready)
+        self.wait(lambda: not any(t.name.startswith("text") for t in __import__("threading").enumerate()))
+        self.assertIsNone(app.text_frame)
+
     def test_price_comes_from_the_preset_and_the_cog_changes_it(self):
         app = self.app
         app.printer.set(FOUR.label)

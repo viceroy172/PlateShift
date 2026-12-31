@@ -1213,7 +1213,7 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(report.slots[3].sources, [4, 5, 6])
 
 class PackageTests(unittest.TestCase):
-    LAYERS = ["common", "archive", "planning", "plates", "mixes", "project", "tower", "settings", "conversion"]
+    LAYERS = ["common", "text", "archive", "planning", "plates", "mixes", "project", "tower", "settings", "conversion"]
 
     def test_each_stage_only_uses_the_ones_below_it(self):
         # no circles: a module importing one above it breaks as soon as either is loaded first

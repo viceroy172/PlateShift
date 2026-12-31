@@ -376,3 +376,122 @@ def plate_shifts(model_files: dict[str, str], main_path: str, plate_of: dict, pl
             for index, _ in members:
                 shifts[index] = (move[0], move[1])
     return shifts
+
+
+CELL = 0.25     # mm: objects are compared in squares this big
+GAP = 2.0       # mm left around an object that's moved
+
+
+class _Shapes:
+    """the build items' real shapes from above, worked out when asked for"""
+
+    def __init__(self, model_files: dict[str, str], main_path: str, plate_of: dict):
+        self.main, self.objects = main_path, _parse_all(model_files)
+        self.meshes: dict = {}
+        self.files = model_files
+        self.items = {index: (oid, plate, matrix, pts) for index, oid, plate, matrix, pts in _items(
+            model_files, main_path, plate_of, self.objects, numbered=True)}
+
+    def box(self, index: int) -> tuple[float, float, float, float]:
+        xs, ys, _ = zip(*self.items[index][3], strict=True)
+        return min(xs), min(ys), max(xs), max(ys)
+
+    def near(self, a: int, b: int) -> bool:
+        p, q = self.box(a), self.box(b)
+        return (self.items[a][1] == self.items[b][1]
+                and p[0] < q[2] and q[0] < p[2] and p[1] < q[3] and q[1] < p[3])
+
+    def rows(self, index: int, box) -> list[int]:
+        """what it covers of box, a number per row with a byte for each square"""
+        oid, _, matrix, _ = self.items[index]
+        shadow = Shadow([v / CELL for v in box])
+        for (path, number), m in _placed(self.objects, (self.main, oid), matrix):
+            if (path, number) not in self.meshes:
+                self.meshes.update(_meshes(self.files[path], path))
+            points, triangles = self.meshes[(path, number)]
+            shadow.add([((x * m[0] + y * m[3] + z * m[6] + m[9]) / CELL, (x * m[1] + y * m[4] + z * m[7] + m[10]) / CELL)
+                        for x, y, z in points], triangles)
+        return [int.from_bytes(row, "little") for row in shadow.cells]
+
+    def cross(self, a: int, b: int) -> bool:
+        if not self.near(a, b):
+            return False
+        p, q = self.box(a), self.box(b)
+        both = max(p[0], q[0]), max(p[1], q[1]), min(p[2], q[2]), min(p[3], q[3])
+        return any(x & y for x, y in zip(self.rows(a, both), self.rows(b, both), strict=True))
+
+
+def crossing(model_files: dict[str, str], main_path: str, plate_of: dict, changed: set[str]) -> set[frozenset[str]]:
+    """the objects that cover the same bit of bed as one of `changed`, in pairs"""
+    shapes = _Shapes(model_files, main_path, plate_of)
+    return {frozenset((shapes.items[a][0], shapes.items[b][0])) for a in shapes.items for b in shapes.items
+            if a != b and shapes.items[a][0] in changed and shapes.cross(a, b)}
+
+
+def clear_moves(model_files: dict[str, str], main_path: str, plate_of: dict, plate_centre, box, changed: set[str],
+                together: set[frozenset[str]]) -> tuple[dict[int, tuple[float, float]], dict[int, int]]:
+    """changed objects that now run into another one, unless they did as designed (together):
+    build item number -> the shortest (dx, dy) that takes it clear, and build item number ->
+    plate for those with nowhere to go"""
+    shapes = _Shapes(model_files, main_path, plate_of)
+    items = shapes.items
+    moves: dict[int, tuple[float, float]] = {}
+    stuck: dict[int, int] = {}
+    for _ in range(len(items)):
+        options, tried = [], []
+        for a in items:
+            if items[a][0] not in changed or a in moves or a in stuck:
+                continue
+            if any(b != a and frozenset((items[a][0], items[b][0])) not in together and shapes.cross(a, b)
+                   for b in items):
+                tried.append(a)
+                if move := _way_out(shapes, a, plate_centre(items[a][1]), box):
+                    options.append((math.hypot(*move), a, move))
+        if not options:
+            if not tried:
+                break
+            stuck[tried[0]] = items[tried[0]][1]
+            continue
+        _, a, (dx, dy) = min(options)    # one that moves may clear the other too
+        moves[a] = dx, dy
+        oid, plate, m, pts = items[a]
+        items[a] = (oid, plate, [*m[:9], m[9] + dx, m[10] + dy, m[11]], [(x + dx, y + dy, z) for x, y, z in pts])
+    return moves, stuck
+
+
+def _way_out(shapes: _Shapes, index: int, centre: tuple[float, float], box) -> tuple[float, float] | None:
+    """the shortest move to a free part of the bed"""
+    half_x, half_y = (box[2] - box[0]) / 2, (box[3] - box[1]) / 2
+    bed = centre[0] - half_x, centre[1] - half_y, centre[0] + half_x, centre[1] + half_y
+    mine = [(i, row) for i, row in enumerate(shapes.rows(index, bed)) if row]
+    x0, y0, x1, y1 = shapes.box(index)
+    if not mine or x0 < bed[0] or y0 < bed[1] or x1 > bed[2] or y1 > bed[3]:
+        return None
+    count = math.ceil((bed[3] / CELL) - (bed[1] / CELL))
+    taken = [0] * count
+    for other, (_, plate, _, _) in shapes.items.items():
+        if other != index and plate == shapes.items[index][1]:
+            taken = [a | b for a, b in zip(taken, shapes.rows(other, bed), strict=True)]
+    gap = round(GAP / CELL)
+    wide = []
+    for row in taken:
+        for step in range(gap):
+            row |= row << 8 | row >> 8
+        wide.append(row)
+    taken = [0] * count
+    for i, row in enumerate(wide):
+        if row:
+            for j in range(max(i - gap, 0), min(i + gap + 1, count)):
+                taken[j] |= row
+    step = round(1 / CELL)
+    reach = math.ceil(max(half_x, half_y) * 2)
+    for far in range(1, reach):
+        spots = {(round(far * math.cos(k * math.pi / 8)), round(far * math.sin(k * math.pi / 8))) for k in range(16)}
+        for dx, dy in sorted(spots, key=lambda s: (math.hypot(*s), s)):
+            if x0 + dx < bed[0] or x1 + dx > bed[2] or y0 + dy < bed[1] or y1 + dy > bed[3]:
+                continue
+            across, up = 8 * step * dx, step * dy
+            if not any(0 <= i + up < count and (row << across if across >= 0 else row >> -across) & taken[i + up]
+                       for i, row in mine):
+                return float(dx), float(dy)
+    return None

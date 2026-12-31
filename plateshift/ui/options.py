@@ -717,6 +717,7 @@ class Options:
             child.destroy()
         self.plan_frame.pack_forget()
         self.plan = self.whole_plan = None
+        self.forget_texts()
         self.show_drop_zone(True)
 
     def convert_plan(self):
@@ -739,6 +740,10 @@ class Options:
         if not plates:
             messagebox.showinfo("No plates ticked", "Tick at least one plate to convert.", parent=self.root)
             return
+        texts = self.changed_texts()
+        if texts is None:
+            return  # why is under the boxes; the panel stays open
+        text_fit = self.chosen_fit()
         split = self.split_plates.get() and len(self.plate_vars) > 1
         output = None
         if not split:  # a file per plate never replaces anything; it keeps both
@@ -750,7 +755,7 @@ class Options:
         self.run([source], plan=plan, merge=merge, overrides=overrides, colours=colours,
                  target=target, outputs={source: output} if output else None,
                  plates=None if len(plates) == len(self.plate_vars) and not split else plates, split=split,
-                 pause_swaps=pause_swaps)
+                 pause_swaps=pause_swaps, texts=texts, text_fit=text_fit)
 
     def choose_output(self, output: Path) -> Path | None:
         """ask before replacing a file that's already there"""
@@ -783,9 +788,10 @@ class Options:
         box.pack(fill="both", expand=True)
         ttk.Label(box, wraplength=self.px(560), justify="left",
                   text="Converts 3MF projects from Bambu Studio, MakerWorld, PrusaSlicer, Printables and Creality "
-                       "Cloud so they open ready to print on another printer. Everything happens on this computer; "
-                       + ("nothing is sent anywhere, except a daily check for a new version, switched on in Options."
-                          if self.settings.get("check_updates") else "nothing is sent anywhere.")).pack(
+                       "Cloud so they open ready to print on another printer. Everything happens on this computer, and your "
+                       "projects are never uploaded. PlateShift asks before it goes online to fetch a missing font"
+                       + (", and checks once a day for a new version, as switched on in Options."
+                          if self.settings.get("check_updates") else ".")).pack(
             anchor="w")
         link = tk.Label(box, text=REPO_URL, fg="#0b5cad", cursor="hand2", font=ui_font(10, "underline"),
                         **({"bg": self.bg} if self.bg else {}))
