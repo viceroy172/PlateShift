@@ -1027,7 +1027,7 @@ class App(Colours, Options, Printer, Calibrate, Pictures, Texts):
         tk.Label(band, text="PlateShift", font=ui_font(13, "bold"), fg=BRAND_TEXT, bg=BRAND_DARK).pack(
             side="left", padx=(8, 0))
         tk.Label(band, text="MakerWorld, Printables and Creality Cloud projects for your own printer · "
-                            "everything stays on this computer",
+                            "your projects stay on this computer",
                  fg=BRAND_MUTED, bg=BRAND_DARK, font=ui_font(9)).pack(side="left", padx=(12, 0))
         tk.Frame(root, bg=BRAND_BLUE, height=2).pack(fill="x")  # a thin blue rule under it
 

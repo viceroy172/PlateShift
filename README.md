@@ -227,6 +227,8 @@ folder without installing it. A font is only used if it draws the old text just 
 has it, so a different font or version is refused. Text you don't change can still be edited
 in your slicer, which otherwise loses Bambu Studio's text settings.
 
+![The names in a four-plate project, each in a box to type a new one in](screenshots/change_names.png)
+
 **Pause to swap filament:** when a project has more colours than the printer has
 toolheads, but some of them never print at the same height (a sign or bookmark that
 changes colour by layer, say), the panel offers **Pause to swap filament instead of
