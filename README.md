@@ -1,17 +1,19 @@
 # PlateShift
 
 Convert 3MF projects from Bambu Studio and MakerWorld, PrusaSlicer and Printables, or
-Creality Cloud, so they open ready to print on another printer, entirely on your own PC. PlateShift works without the internet: it
-reads the printer profiles your slicer already installed and rewrites the project
-file locally.
+Creality Cloud, so they open ready to print on another printer. Converting happens
+entirely on your own PC and needs no internet: PlateShift reads the printer profiles
+your slicer already installed and rewrites the project file locally.
 
 **Website and downloads: [cleland.co.za/PlateShift](https://cleland.co.za/PlateShift/)**
 
 ## Why PlateShift
 
-- **Truly offline.** No uploads, no account, no analytics, no telemetry. Unplug
-  the network and it works the same. The one thing it can ask the internet is whether
-  there's a new version, and only if you switch that on.
+- **Private by design.** No uploads, no account, no analytics, no telemetry. Converting
+  works with the network unplugged. PlateShift only goes online for something you've
+  switched on or said yes to, and it always tells you first: a daily check for a new
+  version, if you switch it on, and fetching a font a design needs from Google Fonts,
+  which it asks about every time. Only the font's name is sent, never your project.
 - **Never changes behind your back.** The version you run is the version you downloaded;
   a new one arrives only when you choose to download it.
 - **Open source (AGPL), no ads.** Read every line, build it yourself, improve it. No ads,
@@ -537,7 +539,8 @@ They aren't code-signed yet. When they are, this policy applies:
 
 Privacy policy: this program will not transfer any information to other networked
 systems unless specifically requested by the user or the person installing or
-operating it (*Send to printer* and *Report a problem* only act when you click them).
+operating it (*Send to printer*, *Report a problem* and *Get it from Google Fonts* only act when you
+click them, and the daily check for a new version is off until you switch it on).
 
 ## Contact
 
