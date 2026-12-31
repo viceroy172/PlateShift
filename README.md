@@ -26,6 +26,8 @@ your slicer already installed and rewrites the project file locally.
   different nozzle temperatures on a one-nozzle printer.
 - **The designer's model, your printer's limits.** Walls, infill, supports and layer
   height carry over; speeds and accelerations come from your printer's own profile.
+- **Your name on it.** Names and other text in a Bambu Studio design can be changed as you
+  convert, in the design's own font, size and place.
 - **Checked before you print.** An optional test slice proves the result slices and
   reports print time, filament weight and cost.
 - **MakerWorld, Printables and Creality Cloud.** Bambu Studio, PrusaSlicer and Creality
@@ -211,6 +213,20 @@ changes the colour the slicer shows, not what gets printed. Projects with more c
 printer has toolheads start with the closest colours already merged. Several files
 at once are matched automatically.
 
+**Change the names:** when a design has text made with Bambu Studio's text tool, the panel
+lists it under **Text in this design**, plate by plate, with a box for each. Type the new name and convert: the letters
+are redrawn in the design's own font, in the same size, depth, colour and place. New text can
+also be made smaller when it's wider than the old, or always as wide as the old, which suits
+a name that's held up by its two ends. If the new name runs into the object beside it,
+PlateShift moves it clear, or says so when there's no room.
+
+The project only names its font, so PlateShift needs the font itself. One that's installed is
+used by itself. Otherwise choose its `.ttf` file, or **Get it from Google Fonts…**, which asks
+before it goes online, sends only the font's name and keeps the font in PlateShift's own
+folder without installing it. A font is only used if it draws the old text just as the design
+has it, so a different font or version is refused. Text you don't change can still be edited
+in your slicer, which otherwise loses Bambu Studio's text settings.
+
 **Pause to swap filament:** when a project has more colours than the printer has
 toolheads, but some of them never print at the same height (a sign or bookmark that
 changes colour by layer, say), the panel offers **Pause to swap filament instead of
@@ -377,6 +393,8 @@ python -m plateshift convert "Model.3mf" -c 3=#2E7D32         # show toolhead 3 
 python -m plateshift convert "Model.3mf" --plates 1,3-4         # only these plates, renumbered 1-3
 python -m plateshift convert "Model.3mf" --split                # a file per plate
 python -m plateshift convert "Sign.3mf" --pause-swap             # keep every colour, pause to swap spools
+python -m plateshift convert "Names.3mf" --text "Anna=Zoe"       # change a name, in its own font
+python -m plateshift convert "Names.3mf" --text "Anna=Zoe" --font-file "Pacifico=Pacifico-Regular.ttf"
 python -m plateshift convert "Model.3mf" -f 1="FilX SBS @FF C5P" --test-slice
 python -m plateshift convert "Model.3mf" -t --price "Generic PLA @FF C5P=350"   # your price, and the cost
 python -m plateshift convert *.3mf --printer k1max -o converted\
@@ -457,7 +475,7 @@ The original file is never modified.
   Creality Print's. The two name the printer differently, so a project opened in the
   other slicer shows up as a project printer.
 - Settings outside the carry-over list fall back to the target's values, so niche
-  options the designer changed are left at their defualts.
+  options the designer changed are left at their defaults.
 - Only the 0.4 mm nozzle presets are targeted.
 - Send to printer isn't offered for the Guider 4, Guider 4 Pro, Guider 3 Ultra and
   Adventurer A5 yet: they may speak the same network protocol as the other Flashforge
@@ -483,7 +501,12 @@ The original file is never modified.
   another up the print comes across as an even mix.
 - Projects saved by Flash Studio or Creality Print with their own mixed colours aren't
   read as mixes yet.
-- Check the first layer and supports in the the slicer before printing anything large.
+- Check the first layer and supports in the slicer before printing anything large.
+
+- Some text stays as designed: text bent round a surface, made bolder or slanted by the
+  slicer, or painted by hand, text in PrusaSlicer projects, and fonts that only come as
+  PostScript-outline `.otf` files. Models made with MakerWorld's **Customize** button don't
+  carry those choices in their 3MF; make the choices on MakerWorld before you download.
 
 ## How it works
 
