@@ -169,6 +169,9 @@ much use on real Macs yet; reports are welcome.
 
 ## Use it
 
+New to PlateShift? The **[user manual](docs/manual.md)** goes through it step by step, from a first
+conversion to colour prints. This section is the detail behind it.
+
 **Printables (PrusaSlicer) projects** convert just like MakerWorld ones: drop the 3MF
 on the window. PlateShift reads PrusaSlicer's settings (walls, infill, supports, brim,
 seam and so on, under their OrcaSlicer names), its parts and their filaments, painted
@@ -345,8 +348,9 @@ opens the Printer tab.
   PlateShift recognises the firmware by itself. Before it starts a print it sets which
   toolhead prints which colour, as you chose in the send window. The printer keeps that
   mapping until it's changed.
-- **Creality** on stock firmware (K1 family, K2, SparkX): just the printer's IP
-  address. No Helper Script or root access is needed.
+- **Creality** on stock firmware (K1, K1C, K1 SE, K1 Max, K2 series, SparkX i7): just the
+  printer's IP address. No Helper Script or root access is needed. The K1C 2025, K1 Max 2025
+  and SparkX i8 can't be sent to, because nothing can slice for them in the background.
 
 Addresses and check codes are remembered on this computer only, and are left out of
 problem reports.
@@ -484,11 +488,11 @@ The original file is never modified.
   printers, but it hasn't been tried.
 - OrcaSlicer's time estimate for the Creator 5 differs a lot from Flash Studio's;
   trust Flash Studio's for that printer.
-- The test slice fails for the Creality K2 and SparkX i7: OrcaSlicer's own profiles for
-  them set a cutter retraction its command line rejects as out of range. PlateShift
-  leaves the printer's value as Creality set it.
+- The test slice for the Creality K2 and SparkX i7 works with OrcaSlicer 2.5.5. With an
+  older version it may fail: its profiles for them set a cutter retraction its own command
+  line rejected as out of range.
 - The K1C 2025, K1 Max 2025 and SparkX i8 are only in Creality Print, which can't
-  slice from the command line, so they can't be test sliced.
+  slice from the command line, so they can't be test sliced or sent to.
 - On the Creality CFS printers the prime tower is large (around 65 mm square), so a
   model that nearly fills the bed leaves no room for it. PlateShift warns when that
   happens.
