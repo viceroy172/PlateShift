@@ -382,6 +382,25 @@ class ConvertTests(unittest.TestCase):
         self.assertEqual(s["print_settings_id"], "0.20mm Mine @T")
         self.assertEqual((s["layer_height"], s["wall_loops"], s["sparse_infill_density"]), ("0.16", "3", "25%"))
 
+    def changed_from_the_makers(self, process):
+        src = write_project(self.tmp / "p.3mf", bambu_settings(), [[(128, 128)]])
+        report = convert(src, self.tmp / "p-out.3mf", TARGET, self.my_process_library(), process=process)
+        s = json.loads(read(self.tmp / "p-out.3mf", "Metadata/project_settings.config"))
+        self.assertEqual(report.kept, [])   # nothing of the design's own
+        return s, s["different_settings_to_system"]
+
+    def test_what_your_print_profile_changes_is_listed(self):
+        _, listed = self.changed_from_the_makers("0.20mm Mine @T")
+        self.assertEqual(listed[0].split(";"), ["sparse_infill_density", "wall_loops"])
+        self.assertEqual(listed[1:], [""] * 5)
+
+    def test_the_list_of_changes_is_never_wholly_empty(self):
+        # with nothing listed at all, orca's command line mixes its own printer settings
+        # with the file's and crashes on a printer with several toolheads
+        s, listed = self.changed_from_the_makers("0.20mm Standard @T")
+        self.assertEqual(listed, ["layer_height"] + [""] * 5)
+        self.assertEqual(s["layer_height"], "0.20")
+
     def test_automatic_print_profile_never_picks_yours(self):
         lib = self.my_process_library()
         src = write_project(self.tmp / "p.3mf", bambu_settings(layer_height="0.20"), [[(128, 128)]])

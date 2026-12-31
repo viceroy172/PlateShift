@@ -100,6 +100,8 @@ def _run(slicer, project: Path, timeout: int, keep: Path | None = None, stop=Non
                     _end(proc)
                     return SliceResult(False, error="stopped" if stopped else f"gave up after {timeout // 60} minutes")
         files = sorted(Path(out).glob("*.gcode"))
+        if _crashed(proc.returncode):
+            return SliceResult(False, error=f"{getattr(slicer, 'label', 'the slicer')} crashed while slicing it")
         if proc.returncode != 0 or not files:
             # orca writes the reason for refusing a plate to this log, not its output
             log = Path(out) / "00000.log"
@@ -125,6 +127,13 @@ def _run(slicer, project: Path, timeout: int, keep: Path | None = None, stop=Non
                     elif (m := _EACH.match(line)):
                         _add(result.grams_each, m.group(1))
         return result
+
+
+def _crashed(code: int) -> bool:
+    """whether a program was ended by a fault (an access violation, say) and didn't stop by itself"""
+    if sys.platform == "win32":
+        return 0xC0000000 <= code & 0xFFFFFFFF < 0xD0000000   # orca's own error codes are small negatives
+    return -code in (signal.SIGSEGV, signal.SIGABRT, signal.SIGBUS, signal.SIGILL, signal.SIGFPE)
 
 
 def _end(proc: subprocess.Popen) -> None:

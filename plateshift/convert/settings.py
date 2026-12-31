@@ -225,6 +225,18 @@ def _tidy_leftovers(out: dict, src: dict, covered: set, n_src: int, reps: list[i
         out["filament_self_index"] = [str(i) for i in range(1, len(reps) + 1)]
 
 
+def _changed_by_you(lib: ProfileLibrary, process: dict) -> set[str]:
+    """what your own print profile sets differently from the maker's profile it's based on"""
+    base = process
+    try:
+        while base.get("_user"):
+            base = lib.resolve("process", base.get("_parent", ""))
+    except (KeyError, ValueError, OSError):
+        return set()   # based on a profile that isn't here
+    theirs = settings_only(base)
+    return {k for k, v in settings_only(process).items() if v != theirs.get(k)}
+
+
 def _identity(out: dict, lib: ProfileLibrary, machine: dict, process: dict,
               chosen: list[dict], changed: list[str], colours: list[str]) -> None:
     count = len(chosen)
@@ -236,7 +248,10 @@ def _identity(out: dict, lib: ProfileLibrary, machine: dict, process: dict,
     out["print_settings_id"] = process["name"]
     out["print_compatible_printers"] = process.get("compatible_printers", [machine["name"]])
     out["inherits_group"] = [""] + [p.get("_parent", "") for p in chosen] + [""]
-    out["different_settings_to_system"] = [";".join(sorted(changed))] + [""] * (count + 1)
+    # with nothing listed at all, orca's command line keeps the file's printer settings and adds its
+    # own for what's missing; with several toolheads that mixture crashes it. so there's always one
+    listed = {k for k in (*changed, *_changed_by_you(lib, process)) if k in out} or {"layer_height"}
+    out["different_settings_to_system"] = [";".join(sorted(listed))] + [""] * (count + 1)
     out.pop("inherits", None)
     # needs one entry per toolhead, slicing fails otherwise
     if isinstance(machine.get("default_nozzle_volume_type"), list):

@@ -101,6 +101,21 @@ class StopTests(unittest.TestCase):
         self.assertFalse(result.ok)   # no g-code from that one, but it wasn't stopped
         self.assertNotEqual(result.error, "stopped")
 
+    def test_a_crash_is_called_a_crash(self):
+        from plateshift import testslice
+
+        class Crashes:
+            label = "OrcaSlicer"
+
+            def command(self, *args):
+                code = "0xC0000005" if sys.platform == "win32" else "None"
+                return [sys.executable, "-c", f"import os; c = {code}\n"
+                        "if c: import ctypes; ctypes.windll.kernel32.ExitProcess(c)\n"
+                        "os.kill(os.getpid(), 11)"]
+        result = testslice.run(Crashes(), Path(__file__), timeout=60)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, "OrcaSlicer crashed while slicing it")
+
 
 class ResultTests(unittest.TestCase):
     def test_time_and_weight(self):
