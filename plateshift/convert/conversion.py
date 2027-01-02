@@ -210,6 +210,16 @@ class _Conversion:
             what = f"{f.name} {_plain_colour(f.colour)}" if f else f"colour {p.new}"
             return f"Swap {self.report.slot_word.lower()} {p.toolhead} to {what}"
 
+        if str(_first(settings.get("printer_model")) or "").startswith("Flashforge Creator 5"):
+            layer, change = heights.toolhead_pauses(found, _layer_heights(settings)[1], message, park or {})
+            listed = {k for k in settings["different_settings_to_system"][-1].split(";") if k}
+            for key, code in (("layer_change_gcode", layer), ("change_filament_gcode", change)):
+                theirs = str(_first(settings.get(key)) or "")
+                settings[key] = "\n".join(part for part in (theirs, code) if part)
+                listed.add(key)
+            # orca quietly puts the printer's own g-code back unless it's listed as changed
+            settings["different_settings_to_system"][-1] = ";".join(sorted(listed))
+            return
         xml = self.current(CUSTOM_GCODE) if CUSTOM_GCODE in self.entries else None
         relative = str(_first(settings.get("use_relative_e_distances")) or "1") not in ("0", "false")
         text = heights.add_pauses(xml, found, str(_first(settings.get("machine_pause_gcode")) or ""), message,

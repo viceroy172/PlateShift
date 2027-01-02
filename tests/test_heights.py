@@ -147,6 +147,64 @@ class WriteTests(unittest.TestCase):
         self.assertEqual(heights.layer_events(xml)[1][0]["gcode"], "PAUSE")
 
 
+class ToolheadPauseTests(unittest.TestCase):
+    """the Creator 5's pauses: in its layer change and tool change g-code"""
+    def setUp(self):
+        self.layer, self.change = heights.toolhead_pauses(
+            [Pause(0, 1.05, 4, 4, 5), Pause(1, 2.05, 4, 4, 5)], 0.2, lambda p: f"Swap toolhead {p.toolhead}\nto {{black}}",
+            {0: (25, 229.8)})
+
+    def test_asks_about_its_own_plate_toolhead_and_height(self):
+        for text, attached in ((self.layer, "current_extruder"), (self.change, "next_extruder")):
+            self.assertIn(f'{{if plate_number == "01" && {attached} == 3 && layer_z > 0.95}}{{if ps_swapped_0 == 0}}', text)
+            self.assertIn(f'{{if plate_number == "02" && {attached} == 3 && layer_z > 1.95}}{{if ps_swapped_1 == 0}}', text)
+
+    def test_pauses_once(self):
+        # the first tool change comes before any layer: the variable isn't there yet, so it's only
+        # looked at once the height is right (both slicers refuse the file otherwise)
+        self.assertTrue(self.layer.startswith("{if layer_num == 0}{global ps_swapped_0 = 0}{global ps_swapped_1 = 0}{endif}"))
+        for text in (self.layer, self.change):
+            for n in (0, 1):
+                self.assertEqual(text.count(f"{{global ps_swapped_{n} = 1}}"), 1)
+            self.assertEqual(text.splitlines().count("PAUSE"), 2)
+            self.assertNotIn("M25", text)      # the stock firmware ignores it in a file
+
+    def test_the_change_picks_the_toolhead_up_hot_before_pausing(self):
+        lines = self.change.splitlines()
+        block = lines[:lines.index("PAUSE") + 1]
+        self.assertLess(block.index("M104 S110 T{previous_extruder}"), block.index("T3"))
+        self.assertLess(block.index("T3"), block.index("M109 S{nozzle_temperature[next_extruder]} T3"))
+        self.assertNotIn("T3", self.layer.splitlines())     # already attached there
+
+    def test_flushes_the_old_colour_and_comes_back_over_the_tower(self):
+        for text in (self.layer, self.change):
+            lines = text.splitlines()
+            after = lines[lines.index("PAUSE"):]
+            order = [after.index(x) for x in ("PAUSE", "C5_MOVE_TO_PURGE_BUCKET", "C5_TOOL_PURGE LENGTH=220",
+                                              "C5_LEAVE_PURGE_BUCKET", "G1 X25.000 Y229.800 F12000")]
+            self.assertEqual(order, sorted(order))
+        # the layer's own start isn't on the tower: park there first, wipe there after
+        first = self.layer.splitlines()
+        self.assertLess(first.index("G1 X25.000 Y229.800 F12000"), first.index("PAUSE"))
+
+    def test_leaves_the_filament_as_far_back_as_the_slicer_thinks_it_is(self):
+        # flash studio pushes 2 mm in after a tool change, orcaslicer 3: each one's own number
+        for text, back in ((self.layer, "retraction_length[current_extruder]"),
+                           (self.change, "retract_length_toolchange[next_extruder]")):
+            self.assertIn(f"G1 E-{{{back}}} F1800", text)
+            self.assertIn(f"M83\nG1 E{{5 - {back}}} F1800", text)     # the purge ends 5 mm back
+
+    def test_notes_cannot_break_the_g_code(self):
+        for text in (self.layer, self.change):
+            self.assertIn("; PlateShift: Swap toolhead 4 to (black)", text)
+
+    def test_without_a_tower_it_still_pauses(self):
+        layer, change = heights.toolhead_pauses([Pause(0, 1.05, 4, 4, 5)], 0.2, lambda p: "x", {})
+        for text in (layer, change):
+            self.assertIn("PAUSE", text.splitlines())
+            self.assertNotIn("Y229.800", text)
+
+
 class PaintStatesTests(unittest.TestCase):
     def test_fast_reader_agrees_with_the_decoder(self):
         rng = random.Random(4)

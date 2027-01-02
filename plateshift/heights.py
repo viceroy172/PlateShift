@@ -4,7 +4,8 @@ same height can share a toolhead, with a pause to swap the spool between them.
 
 the pauses go in the project's list of per-layer events (custom_gcode_per_layer.xml),
 and the slicer puts the printer's own pause command there (M25, PAUSE...). on printers
-with a prime tower the pause parks over the tower first, see park_gcode"""
+with a prime tower the pause parks over the tower first, see park_gcode. the Creator 5's
+go in its layer change and tool change g-code instead, see toolhead_pauses"""
 
 from __future__ import annotations
 
@@ -350,6 +351,55 @@ def park_gcode(z: float, where: tuple[float, float], pause_gcode: str, note: str
     if retract:
         lines += ["M83", f"G1 E-{retract:g} F1800"]
     return "\n".join(lines)
+
+
+SWAP_FLUSH = 220   # mm through the nozzle after a swap, black to white; the printer's resume adds 20
+
+
+def toolhead_pauses(found: list[Pause], height: float, message,
+                    park: dict[int, tuple[float, float]]) -> tuple[str, str]:
+    """(layer change g-code, tool change g-code) that pause a Creator 5 to swap spools.
+
+    it only loads the toolhead it holds, and only resumes with the one it paused on, so the
+    pause has to come with the swapped toolhead attached: as it's picked up, or at a layer's
+    start if it's still attached from the layer before. which of the two comes first is only
+    known while slicing, so both ask, and a variable keeps it to one pause. the slicer leaves
+    its own tool change out when ours has one, and wipes on the tower straight after.
+
+    PAUSE, not the profile's M25: the stock firmware ignores an M25 in a file. the C5_
+    commands flush the old colour into the bucket on OpenCreator; Klipper skips commands it
+    doesn't know"""
+    def note(p: Pause) -> str:
+        return "; PlateShift: " + " ".join(message(p).split()).replace("{", "(").replace("}", ")")
+
+    def over_tower(p: Pause) -> list[str]:
+        where = park.get(p.plate)
+        return [f"G1 X{where[0]:.3f} Y{where[1]:.3f} F12000"] if where else []
+
+    def pause(p: Pause, back: str) -> list[str]:
+        # the purge ends 5 mm back: bring that down to what the slicer expects to push in again
+        return ["M400", "PAUSE", "M83", f"G1 E-{{{back}}} F1800",
+                "C5_MOVE_TO_PURGE_BUCKET", f"C5_TOOL_PURGE LENGTH={SWAP_FLUSH}", "C5_LEAVE_PURGE_BUCKET",
+                "G90", "G1 X250 Y250 F12000", *over_tower(p), "M83", f"G1 E{{5 - {back}}} F1800"]
+
+    layer = ["{if layer_num == 0}" + "".join(f"{{global ps_swapped_{n} = 0}}" for n in range(len(found))) + "{endif}"]
+    change = []
+    for n, p in enumerate(found):
+        def when(attached: str) -> str:
+            return (f'{{if plate_number == "{p.plate + 1:02d}" && {attached} == {p.toolhead - 1} && '
+                    f"layer_z > {p.z - height / 2:g}}}{{if ps_swapped_{n} == 0}}{{global ps_swapped_{n} = 1}}")
+        up, down = "G1 Z{layer_z + 1} F600", "G1 Z{layer_z} F600"
+        wipe = []
+        if p.plate in park:
+            x = park[p.plate][0]
+            wipe = [down, *(f"G1 X{x + dx:.3f} F6000" for dx in (14, 0, 14, 0)), up]
+        layer += [when("current_extruder"), note(p), up, *over_tower(p), *pause(p, "retraction_length[current_extruder]"),
+                  *wipe, "{endif}{endif}"]
+        head = f"T{p.toolhead - 1}"
+        change += [when("next_extruder"), note(p), "M104 S110 T{previous_extruder}", head,
+                   f"M109 S{{nozzle_temperature[next_extruder]}} {head}",
+                   *pause(p, "retract_length_toolchange[next_extruder]"), "{endif}{endif}"]
+    return "\n".join(layer), "\n".join(change)
 
 
 def add_pauses(xml: str | None, found: list[Pause], pause_gcode: str,

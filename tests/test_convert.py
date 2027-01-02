@@ -237,6 +237,29 @@ class ConvertTests(unittest.TestCase):
         self.assertNotIn('type="1"', read(self.tmp / "plain.3mf", "Metadata/custom_gcode_per_layer.xml"))
         self.assertIn("one filament", " ".join(plain.warnings))
 
+    def test_a_creator_5_pauses_in_its_tool_change_g_code(self):
+        root = make_profiles(self.tmp / "c5")
+        file = next(root.rglob(f"{MACHINE}.json"))
+        machine = json.loads(file.read_text(encoding="utf-8"))
+        machine.update(printer_model="Flashforge Creator 5 Pro", layer_change_gcode="; the printer's own",
+                       change_filament_gcode="", machine_pause_gcode="M25")
+        file.write_text(json.dumps(machine), encoding="utf-8")
+        lib = ProfileLibrary(root, "Testvendor")
+        src = self.layered_project()
+        plan = analyse(src, TARGET, lib)
+        out = self.tmp / "c5.3mf"
+        report = convert(src, out, TARGET, lib, plan=plan, merge=[1, 2, 2, 3, 4, 1], pause_swaps=True)
+        self.assertEqual([(p.toolhead, p.old, p.new) for p in report.pauses], [(1, 1, 6)])
+        made = json.loads(read(out, "Metadata/project_settings.config"))
+        self.assertTrue(made["layer_change_gcode"].startswith("; the printer's own\n{if layer_num == 0}"))
+        self.assertIn("\nPAUSE\n", made["change_filament_gcode"])
+        # orca drops both again without a word unless they're listed as changed
+        self.assertEqual(made["different_settings_to_system"][-1], "change_filament_gcode;layer_change_gcode")
+        self.assertNotIn("PAUSE", read(out, "Metadata/custom_gcode_per_layer.xml"))
+        plain = self.tmp / "merged.3mf"
+        convert(src, plain, TARGET, lib, plan=plan, merge=[1, 2, 2, 3, 4, 1])
+        self.assertNotIn("PAUSE", read(plain, "Metadata/project_settings.config"))
+
     def test_no_swap_layout_when_colours_print_side_by_side(self):
         src = self.six_colour_project()   # six painted cubes next to each other
         single = Target("s", "Single", "Testvendor", MACHINE, "0.20mm Standard @T", 1, "S")
