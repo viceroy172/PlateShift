@@ -18,6 +18,7 @@ STATES = {
     "ready": "Ready", "busy": "Busy", "printing": "Printing", "pausing": "Pausing", "paused": "Paused",
     "completed": "Finished", "cancel": "Cancelled", "canceled": "Cancelled", "cancelled": "Cancelled",
     "error": "Error", "heating": "Heating", "preparing": "Preparing", "calibrate_doing": "Calibrating",
+    "resuming": "Resuming", "stopping": "Stopping",
 }
 # the printer's error codes, as Flashforge's wiki lists them for the Creator 5 series
 ERRORS = {
@@ -53,7 +54,7 @@ ERRORS = {
 # closed on the printer: the clear command leaves errors alone (tried on a Creator 5 Pro)
 REMOTE = {"E0166", "E0169", "E0174", "E0175", "E0176"}
 CLEARABLE = {"completed", "cancel", "canceled", "cancelled"}   # waiting for OK on the printer's screen
-BUSY = {"printing", "pausing", "paused", "heating", "preparing", "busy", "calibrate_doing"}
+BUSY = {"printing", "pausing", "paused", "resuming", "stopping", "heating", "preparing", "busy", "calibrate_doing"}
 
 # the printer screen's colours
 BACK, HEAD, TILE, TEXT, SOFT, ACCENT, WARN, BAR, ERROR = (
@@ -221,8 +222,9 @@ class Status:
 
 
 # a Creality K1's state numbers on its port 9999 (from what printers send; there's no
-# published list): 1 printing, 4 stopped, 5 paused, 0/7/9 getting going while a file is set
-_K1_STATES = {1: "printing", 4: "cancel", 5: "paused", 7: "preparing", 9: "preparing"}
+# published list): 1 printing, 4 stopped, 5 paused, 8 heating up again to resume, 0/7/9
+# getting going while a file is set. 7 is also what it says while a cancelled print stops
+_K1_STATES = {1: "printing", 4: "cancel", 5: "paused", 7: "preparing", 8: "resuming", 9: "preparing"}
 
 
 def _k1_status(cls, d: dict, host: str) -> "Status":
@@ -236,6 +238,8 @@ def _k1_status(cls, d: dict, host: str) -> "Status":
             raw = "completed"
         else:
             raw = _K1_STATES.get(state, "preparing" if state == 0 else "ready")
+            if state == 7 and progress:
+                raw = "stopping"
     s = cls(model=str(d.get("model") or "Creality"), state=STATES.get(raw, raw.capitalize()),
             busy=raw in BUSY, raw=raw)
     raw_err = d.get("err")
@@ -381,7 +385,7 @@ class Panel:
                 wanted |= {"pause", "cancel"}
             elif s.raw in ("paused", "pausing"):
                 wanted |= {"resume", "cancel"}
-            elif s.busy:
+            elif s.busy and s.raw != "stopping":
                 wanted.add("cancel")
         self.light_on = s.light if s is not None else None
         self.buttons["light"].configure(text="Light off" if self.light_on else "Light on")

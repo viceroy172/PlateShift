@@ -88,9 +88,13 @@ class K1Tests(unittest.TestCase):
     def test_other_states(self):
         for changes, raw, state in (({"state": 5}, "paused", "Paused"), ({"state": 4}, "cancel", "Cancelled"),
                                     ({"printProgress": 100, "state": 0}, "completed", "Finished"),
-                                    ({"state": 7}, "preparing", "Preparing")):
+                                    ({"state": 7, "printProgress": 0}, "preparing", "Preparing"),
+                                    ({"state": 7}, "stopping", "Stopping"),   # a K1 Max for 16 s after a cancel
+                                    ({"state": 8}, "resuming", "Resuming")):   # a K1 Max heating up again after a pause
             s = screen.Status.from_k1(dict(K1_PRINTING, **changes), "h")
             self.assertEqual((s.raw, s.state), (raw, state), changes)
+        resuming = screen.Status.from_k1(dict(K1_PRINTING, state=8), "h")
+        self.assertEqual((resuming.busy, resuming.job, resuming.layer), (True, "Robot - K1M", 42))
         self.assertFalse(screen.Status.from_k1(dict(K1_PRINTING, state=4), "h").clearable)  # no OK to press here
         err = screen.Status.from_k1(dict(K1_PRINTING, err={"errcode": 2003, "key": 1, "value": "Nozzle heating failed"}), "h")
         self.assertEqual((err.error, err.error_text), ("Error 2003", "Nozzle heating failed"))
@@ -108,6 +112,16 @@ class K1Tests(unittest.TestCase):
                     "Part fan 100%", "Side fan 60%", "Chamber fan 40%", "Speed 120%"):
             self.assertIn(bit, texts)
         self.assertTrue(panel.buttons["pause"].winfo_manager())
+
+    @unittest.skipUnless(HAVE_TK, "needs Tk and a display")
+    def test_no_buttons_for_the_job_while_it_stops(self):
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        panel = screen.Panel(root, on_action=lambda name: None)
+        for state, wanted in ((1, {"pause", "cancel"}), (5, {"resume", "cancel"}), (8, {"cancel"}), (7, set())):
+            panel.show(screen.Status.from_k1(dict(K1_PRINTING, state=state), "h"))
+            shown = {name for name, button in panel.buttons.items() if button.winfo_manager()}
+            self.assertEqual(shown - {"light"}, wanted, state)
 
 
 class StatusTests(unittest.TestCase):
