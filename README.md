@@ -245,9 +245,12 @@ tower the head moves over the tower before it pauses, so the fresh filament ooze
 there and not on your print. Only filaments of the same kind share a toolhead (PLA
 with PLA, not with PETG). Tested on the K1 Max.
 
-**On a Creator 5 or 5 Pro**, leave it off if the printer runs Flashforge's own firmware:
-it ignores the pause and carries on in the wrong colour. On the OpenCreator firmware the
-print does pause, but the filament swap itself hasn't been tested yet.
+**On a Creator 5 or 5 Pro with the OpenCreator firmware**, the print pauses with the right
+toolhead attached, over the purge bucket. Cut the old filament where it enters the
+toolhead, pull it out, push the new one in until it stops, and resume. The printer then
+flushes the old colour into the bucket by itself. Tested with PLA, black to white. Leave
+the pause off if the printer runs Flashforge's own firmware: it hasn't been tested there,
+and the print could carry on in the wrong colour.
 
 ![Pause to swap filament ticked for a five-colour layered project on a four-toolhead printer](screenshots/pause_swap.png)
 

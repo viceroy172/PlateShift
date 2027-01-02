@@ -91,9 +91,10 @@ are two ways to keep more of them:
 
 ![The pause to swap filament option ticked for a five-colour sign](../screenshots/pause_swap.png)
 
-> **Creator 5 and 5 Pro:** leave the pause off if your printer runs Flashforge's own firmware. It
-> ignores the pause and carries on in the wrong colour. On OpenCreator the print does pause, but the
-> spool swap itself hasn't been tested yet.
+> **Creator 5 and 5 Pro:** this works on the OpenCreator firmware. When the print pauses, cut the old
+> filament where it enters the toolhead, pull it out, push the new one in until it stops, and resume.
+> The printer flushes the old colour by itself. Leave the pause off if your printer runs Flashforge's
+> own firmware, where it hasn't been tested.
 
 The load sheet saved beside the copy lists every swap and the height it comes at.
 
